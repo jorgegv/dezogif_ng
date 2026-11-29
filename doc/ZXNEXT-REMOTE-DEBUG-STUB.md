@@ -852,6 +852,12 @@ freely running program. NR `0xC0` read `0x0A` at the break, which makes this the
 **stackless** branch of `save_nmi_return_address` has been distinguished on hardware. **AND DeZog HAS NOW DRIVEN IT**, the same day and the same machine: Pause clicked in VS Code,
 `Manual break` reported, registers and source view populated, Continue and Pause again, clean
 disconnect. **M2 is complete end to end on hardware, with the real client.**
+*(**True of the builds that ran, and the poll path has changed since: on 2026-11-29 (issue #48) the
+order of the two replies to a Pause was reversed.** Those runs saw `NTF_PAUSE` arrive **before** the
+`CMD_PAUSE` response, and DeZog 3.7 accepted it; DZRP 2.2 requires the response first, which is what
+the stub now does. **The new order has run on no Next and has not been driven by DeZog** — its
+evidence is bench W11. Issues #45 and #47, fixed in the same change, touch the same break path. See
+[ASYNCHRONOUS-BREAK-DESIGN.md](ASYNCHRONOUS-BREAK-DESIGN.md) §0.2.)*
 Read
 [ASYNCHRONOUS-BREAK-DESIGN.md](ASYNCHRONOUS-BREAK-DESIGN.md) §0 first, and
 [ASYNCHRONOUS-BREAK-USER-HOWTO.md](ASYNCHRONOUS-BREAK-USER-HOWTO.md) for what a user has to do.
@@ -877,6 +883,9 @@ own list overwrites the debugger's. What is new: the **"C" key** on the stub's s
 feature off, and a program that installs a list without the two instructions now loses the break
 *silently*. Costs **+132 bytes in both ROMs**, taking WiFi headroom to **9**. See
 [ASYNCHRONOUS-BREAK-DESIGN.md](ASYNCHRONOUS-BREAK-DESIGN.md) §0.1. **Not on hardware.**
+*(**The 9 bytes went back up to 167 on 2026-11-29**, measured: the 200-byte debug stack moved out of
+the ROM image to just above it in `MAIN_BANK`, and issues #45-#48 then took 42 of the 200 in the WiFi
+build. `CLAUDE.md`'s headroom paragraph has the per-change table; re-measure at merge.)*
 
 The 2026-08-08 evaluation follows, annotated. Its VHDL and its reasoning stand; its verdict is
 superseded by the paragraph above.

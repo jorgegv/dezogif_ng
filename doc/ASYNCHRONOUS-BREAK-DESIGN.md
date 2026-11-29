@@ -4,7 +4,8 @@
 before any M2 code existed, to answer one question the plan parked and one it did not think to ask.
 **Built 2026-08-10, and the build changed the shape of the thing** — see the next section, which is
 the one to read first. **Then read §0.1: on 2026-08-15 the ownership decision moved BACK, and §0's
-headline is half superseded.** Everything below is the pre-build evaluation, annotated where the
+headline is half superseded.** **And §0.2: on 2026-11-29 the order of the two replies to a Pause was
+reversed (issue #48), so every "notification first" below describes the builds before that.** Everything below is the pre-build evaluation, annotated where the
 build falsified it and left standing where it did not, because this project annotates superseded
 claims rather than editing evidence.
 
@@ -82,6 +83,21 @@ version it replaces.
    program carries nothing. It is still true of a program that installs a Copper list **of its own**,
    which overwrites the debugger's — and that program's failure is now *silent where it used to be
    expected*, which is a new cost and is HOWTO state 4.
+5. **A WAKE THAT IS NOT A COMMAND LOSES THE `NTF_PAUSE` — and the session** (added 2026-11-29, issue
+   #48). Since #48 the poll path receives and runs the command that woke it *before* it notifies
+   (§0.2). When what woke it was one of (2)'s unsolicited lines, there is no command: the receive
+   times out and reaches `drain_main`, then `main`, which resets the session — and no `NTF_PAUSE` is
+   sent at all. **Before #48 the session was lost the same way**, by `cmd_loop` timing out on the
+   same line; the difference is only that a notification went out first, to a client that was about
+   to lose its session anyway. Reasoned from the code; no run stages an unsolicited line while a
+   debuggee runs.
+6. **A `CMD_PAUSE` sent while the poll is NOT running gets no response at all** (added 2026-11-29,
+   issue #48). With the PC break off — the "C" key, or a serial build not on joy port 2 — nothing
+   reads the link while the debuggee has the machine. If the program later stops on a breakpoint or
+   an M1 press, the entry path **drains** the link and the command is discarded unread. So the
+   client's Pause times out. **Documented, not fixed**: answering it would need something reading
+   the link while the debuggee runs, which is exactly the poll that is switched off. See
+   `cmd_pause` in `src/commands.asm` and the HOWTO's "When it will not work".
 
 ### §4.3's open question is decided: BREAK ON ANY BYTE
 
@@ -97,6 +113,13 @@ remote already understands the one a button press reports. `cmd_pause` is unchan
 two prohibitions still hold for #8's own reasons — the break is caused by the **poll**, so by the
 time `cmd_loop` reads command 7 the machine is already stopped and `send_ntf_pause` has already set
 `prgm_state`.
+
+*(**ANNOTATED 2026-11-29, issue #48: the conclusion holds and the mechanism moved.** The command is
+no longer read by `cmd_loop` after the notification; the break path reads and runs it itself, through
+`cmd_one`, and notifies afterwards (§0.2). It is still read only once the machine is stopped —
+`mf_nmi_button_pressed` sets `PRGM_STOPPED` before it runs the command, as of `b23d418` — so #8's two
+prohibitions still hold, and the notification is still sent by the path that knows a transition
+happened, not by `cmd_pause`.)*
 
 ### TWO THINGS WERE RECORDED HERE AS MEASURED AND UNRESOLVED. BOTH WERE WRONG, AND HOW THEY WERE WRONG IS WORTH MORE THAN EITHER
 
@@ -277,7 +300,8 @@ in off *W8's fixture's* list and pass for the wrong reason.
 
 **Cost: +132 bytes in BOTH ROMs** — 41 for the mechanism, 6 for the first-attach guard, the rest for
 the "C" key and its screen row. **WiFi headroom 141 → 9 bytes**, which closes that build; taken with
-that known.
+that known. *(**Reopened 2026-11-29: 167**, measured, after the 200-byte debug stack moved out of
+the image — §0.2 and `CLAUDE.md`'s headroom paragraph.)*
 Row **14** was the one free row on both screens, and the benches that read this screen as text read
 rows 7, 8 and 12, so nothing they look at moved.
 
@@ -297,6 +321,54 @@ where before the break simply never existed and its absence was expected — a r
 no run, and written into the HOWTO as state 4. And **`copper_break_stop` stopping a debuggee's list**,
 above, which nothing exercises either.
 
+### 0.2 AS BUILT AGAIN, 2026-11-29 — the response first, then the notification (issue #48)
+
+**THE STUB HAD THE ORDER BACKWARDS AND HARDWARE HAD NOT MINDED.** DZRP 2.2's `CMD_PAUSE`: *"If a
+program is stopped a NTF_PAUSE notification is sent as well. The notification must be sent AFTER the
+CMD_PAUSE response."* As built in §0 the poll path did not drain the link, sent the `NTF_PAUSE`, and
+fell into `cmd_loop`, which then read and answered the pending `CMD_PAUSE`: notification first. DeZog
+3.7's `cspect` remote tolerated that on a real Next on 2026-08-11 (§6), which is a fact about that
+client and stays true. A client that waits for its response before it expects a notification would
+see an unexpected frame first, or time out.
+
+**What the poll path does now.** After the entry path has saved the machine, stopped, and taken the
+step's temporary breakpoints back out (issue #45), it receives and runs **one** command —
+`cmd_one`, `cmd_loop`'s body factored out — and only then sends `NTF_PAUSE` and enters `cmd_loop`.
+That command is whichever woke it, which is `CMD_PAUSE` when a client clicked Pause. **A button press
+is unchanged**: nobody asked, the link was drained, and it notifies at once.
+
+**`prgm_state` goes to `PRGM_STOPPED` before the command runs, and before `nmi_return` re-arms the
+NMI**, because a whole command now runs with the Copper still firing, and `mf_nmi_poll`'s first
+question is whether a debuggee is `PRGM_RUNNING`: left so, the next frame's poll would see the
+command's own bytes and break into the debugger. *(As of `b23d418`. A defect in this ordering was
+found in review — a re-attaching client's `CMD_INIT`, as the waking command, has its `PRGM_LOADING`
+overwritten — and was being fixed when this was written. This section does not describe that fix.)*
+
+**Generic, not special-cased to command 7**, and that was a decision. Parsing for `CMD_PAUSE` would
+cost bytes and be wrong for the other commands that can wake a running debuggee: a reconnecting
+client's `CMD_INIT` is answered and *then* told the machine is stopped.
+
+**What it gives up, stated rather than discovered.** A command that does not return to its caller
+takes the notification with it: `CMD_CONTINUE` resumes (nothing to report), `CMD_CLOSE` ends the
+session, and `CMD_LOOPBACK` leaves through `main_loop.continue`, so a client looping back at a running
+program gets its echo and no `NTF_PAUSE`. A wake that is no command at all loses the notification and
+the session (§0, cost 5). And a `CMD_PAUSE` sent while the poll is not running gets no answer (cost
+6).
+
+**Rejected.**
+- **Upstream's own approach, sending `NTF_PAUSE` from `cmd_pause`.** Upstream (`maziac/dezogif`,
+  checked at `71c7ad0`) answers and then calls `send_ntf_pause` unconditionally, which also writes
+  `PRGM_STOPPED`. That gets the order right on a poll break and is wrong everywhere else: from
+  `cmd_loop` the machine was already stopped, so it reports a transition that did not happen and
+  clobbers `PRGM_LOADING` — exactly the two things issue #8 forbids, and C12's case. The break path is
+  where a transition is known to have happened, so the notification belongs there.
+- **A special case for command 7** (above): bytes, and wrong for `CMD_INIT`.
+
+**The check is W11**, on W8's run: the client observes which of the two arrived first.
+**NOT COVERED**: hardware — nothing in this change has run on a Next, and **DeZog has not driven the
+new order**; the 2026-08-11 run is of the old one. And the `CMD_LOOPBACK` and non-command cases above,
+which no run stages.
+
 ---
 
 **Verdict (2026-08-08, before the build): it can be done, and it should be OPT-IN rather than
@@ -315,6 +387,10 @@ design opinion it says so.
 ---
 
 ## User story — a Pause click, end to end
+
+*(**ANNOTATED: built 2026-08-10 (§0), and the order of steps 10 and 11 was reversed on 2026-11-29
+(§0.2).** The walkthrough is left as the pre-build design it was; the annotations at steps 10 and 11
+say what ships.)*
 
 **NONE OF THIS HAS BEEN BUILT.** No M2 code exists, so what follows is a walkthrough of the design
 in §2-§5, not a description of working code. Read it as *what would happen*. Every step is either
@@ -400,6 +476,9 @@ a Copper-using program can carry these two instructions in **its own** list inst
 10. **The break is reported.** `send_ntf_pause` (`src/message.asm:325`) sets `prgm_state` to
     `PRGM_STOPPED` and writes `NTF_PAUSE`; VS Code shows the program stopped, with PC and registers.
 
+    *(**AS BUILT SINCE 2026-11-29, this is step 11's second half, not step 10.** The `CMD_PAUSE` is
+    answered first and the notification follows — §0.2.)*
+
 11. **What becomes of the `CMD_PAUSE` itself is NOT settled here.** The shape the design implies is
     the one the M1 button path already produces — notification first, then `cmd_loop` reads the
     pending command and answers it with the Length=1 response the specification requires, since
@@ -418,6 +497,11 @@ a Copper-using program can carry these two instructions in **its own** list inst
       command" has already consumed at least the header inside the NMI handler, so something has to
       carry the partly-read frame across into `cmd_loop`.
 
+    *(**SETTLED, TWICE.** M2 (§0) skipped the drain on a poll break — `MF.nmi_poll_break` — and broke
+    on any byte, leaving the command in the FIFO; that built exactly the sequence described above,
+    notification first. **Issue #48 (§0.2) reversed it**: DZRP 2.2 requires the response first, so
+    the break path now reads and answers the waking command itself and notifies afterwards.)*
+
 12. **The user inspects, sets breakpoints, hits Continue.** `CMD_CONTINUE` resumes as it does from a
     breakpoint today, **plus one thing that is new**: §4.4 puts installing the Copper list on the
     resume path, so it goes back in here — having come out at step 9b.
@@ -435,6 +519,12 @@ is caused by the **poll**, not by the handler. By the time `cmd_loop` reads comm
 already stopped and the transition has already been reported by whoever caused it — step 10. So
 `cmd_loop` still runs only while stopped, there is still nothing for `cmd_pause` to pause, and both
 of #8's prohibitions hold for exactly the reasons #8 gives them.
+
+*(**ANNOTATED 2026-11-29, issue #48.** "The transition has already been reported … step 10" is no
+longer the order: the break path answers command 7 through `cmd_one` and reports the transition
+afterwards (§0.2). The argument survives — the machine is already stopped when the handler runs, so
+there is nothing to pause, and the report still comes from the path that caused the transition, not
+from `cmd_pause`.)*
 
 **What M2 must change is the handler's own comment, which asserts the opposite in as many words**:
 *"while the debuggee runs nothing polls the link and no command can be received at all"*. That is
@@ -921,7 +1011,9 @@ mis-return, and the DivMMC automap block, none of which has run on hardware eith
   the fixture loaded as an ordinary program, Pause clicked, `Manual break` reported, registers and
   source view populated, Continue and Pause again, clean `CMD_CLOSE`. So the `NTF_PAUSE`
   arriving *before* its own `CMD_PAUSE` response — reasoned from CSpect's plugin and never watched
-  — is watched, and the real client handles it.
+  — is watched, and the real client handles it. *(**True of the builds it was run on, and that order
+  was reversed on 2026-11-29** — §0.2. The response-first order DZRP 2.2 requires has run on no Next
+  and has not been driven by DeZog.)*
 - **The extinguished RX-overflow diagnostic** (§0, cost 3) is reasoned from the VHDL and from the
   ordering in `mf_nmi_poll`. No run anywhere produces an overflow while a debuggee is running, so
   neither the loss nor its harmlessness has been observed.

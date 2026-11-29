@@ -56,6 +56,16 @@ loaded as an ordinary program, Continue, **Pause**, `Manual break` reported, reg
 view populated, Continue and Pause again, clean `CMD_CLOSE`. So the `NTF_PAUSE`-arrives-before-its
 own-`CMD_PAUSE`-response ordering — the last thing in M2 that was read off CSpect's plugin rather
 than observed — is observed.
+**AND THAT ORDER IS REVERSED SINCE ISSUE #48 (2026-11-29), SO WHAT HARDWARE SAW IS NO LONGER WHAT
+SHIPS.** DZRP 2.2's `CMD_PAUSE` says the notification "must be sent AFTER the CMD_PAUSE response",
+and the stub did the opposite. A poll break now runs the one command that woke it (`cmd_one`, normally
+`CMD_PAUSE`) and only then sends `NTF_PAUSE`; a button press still notifies at once, having drained
+the link. What the 2026-08-11 run established is that **DeZog 3.7's `cspect` remote tolerates the
+old order** — a fact about the client, still true. **The new order has run on no Next and has not
+been driven by DeZog**; its evidence is bench W11 in the emulator. And one case gets **no response
+at all**: a `CMD_PAUSE` sent while the PC break is off ("C" key, or a serial build not on joy port 2)
+is read by nothing while the program runs and, if it reached the FIFO at all, is discarded by the
+next break's drain — documented, not fixed (`cmd_pause` in `src/commands.asm`, and the HOWTO's "When it will not work").
 
 **It has now run on a real ZX Spectrum Next**, 2026-08-04 — the stub takes the M1 NMI and paints
 its UI on core 03.02.01, and mfselect installed it. That single evening found **two bugs no
@@ -286,6 +296,39 @@ not try to reconcile them arithmetically with these — one of the historical nu
 subtract cleanly and nobody has chased which. **Measure `main_end` against `ROM_MAGIC_ADDR` from a
 fresh build rather than deriving it from this paragraph.**)*
 
+**AND IT REOPENED ON 2026-11-29: UART 2809 AND WiFi 167, MEASURED, BECAUSE THE DEBUG STACK MOVED
+OUT OF THE IMAGE.** The heading above was true when written and is left as the record of that day.
+`debug_stack` — 200 bytes of nothing (`STACK_SIZE*2`) that the 8 KB image carried — now sits
+**above** the image's end, at `0xFE90`-`0xFF57` in `MAIN_BANK` (`main.asm`, after `rom_magic`). A
+stack needs no initial contents and `mf_rom.asm`'s `MEMCOPY` copies the image and nothing after it,
+so those bytes cost the ROM nothing. Measured from pinned builds (`BUILD_TIME=1700000000`), one
+commit at a time along branch `fix/break-path-dzrp`:
+
+| `main_end` | UART | WiFi |
+|---|---|---|
+| `main` before | `0xF418` | `0xFE67` |
+| stack moved | `0xF350` (−200) | `0xFD9F` (−200) |
+| + #45, temporaries cleared on a manual break | `0xF353` (+3) | `0xFDA2` (+3) |
+| + #48, a poll break answers its command first | `0xF366` (+19) | `0xFDB8` (+22) |
+| + #47, slot-7 bank in `NTF_PAUSE` | `0xF36E` (+8) | `0xFDC0` (+8) |
+| + #46, `CMD_RESTORE_MEM` only over `0xC7` | `0xF377` (+9) | `0xFDC9` (+9) |
+| **free to `ROM_MAGIC_ADDR` (`0xFE70`)** | **2809** | **167** |
+
+#48 costs three bytes more in WiFi because `TRANSPORT_END_MESSAGE` is a call there and nothing in
+UART mode. **167 is real headroom and it is still the number to plan against**; the WiFi build is
+not closed, but it is not roomy either. The MF ROM half did not move (`mf_nmi.bin` is still
+`0x170`). **This is the trick's whole yield and it cannot be played twice**: the next 200 bytes have
+to be found in code. *(**TO RE-MEASURE AT MERGE.** Measured on `b23d418`; a further fix to #48 was
+in progress when this was written, so `src/` will change and every figure in this table with it.
+Re-measure from a fresh pinned build; do not adjust these by arithmetic.)*
+
+**THE STACK'S PLACE HAS TWO BOUNDS, AND ONE OF THEM IS A BENCH'S.** It must start at the image's end
+(an `ASSERT` says so) and end at or below `0xFF80` (another), because C22/C23 read `MAIN_BANK` at
+`0xFF80` on the stated ground that nothing of the debugger's lives there. Between the stack's top
+(`0xFF58`) and that probe there are now **40 bytes**, not the 224 the C22/C23 paragraph below quotes.
+What sits **below** it is `rom_magic` at `0xFE70`: a stack that overflowed its 200 bytes would now
+write the identity block rather than `data.asm`'s neighbours. Reasoned from the layout, not staged.
+
 M2 spent it twice over, which is exactly what this section warns about: 48 bytes of
 the MF ROM half (three `ALIGN` steps) cost 48 bytes of the debugger half as well, because
 `ROM_MAGIC_ADDR` came down with `main_prg_copy`, and the poll's own code in `mf.asm` and the
@@ -300,11 +343,16 @@ bytes per byte** and should put its code in the debugger half instead, as `mf_nm
   directions. The font is now read live from the ROM (`text.init`, `text.font_map`), so the buffer
   is gone rather than guarded. **Do not reintroduce a buffer at the top of this bank without an
   `ASSERT` naming its start address.**
+  *(**And one is there now, on those terms** (2026-11-29): the 200-byte debug stack, declared in
+  `main.asm` at `ROM_MAGIC_ADDR + ROM_MAGIC_SIZE` with an `ASSERT` on its start and one on its top.
+  It is the opposite case to #31's font buffer — above the image's end, where no growth of the image
+  can reach it, and named — so `ROM_MAGIC_ADDR` is still the ceiling for code and data that ship.)*
 - **Growing the MF ROM half still spends 16 bytes of the debugger half**, and that is unchanged by
   #31: the image ends at `0xE000 + 0x2000 - MF.main_prg_copy`, so a step moves `ROM_MAGIC_ADDR` down
   by 16 as well. The two halves share **one** budget. M2 grows both, so plan against 818, not 3201.
   *(Those two are the 2026-08-09 figures. Plan against **15** today, and see the re-measurement
-  above — **9**, not 15, since the first-attach guard.)*
+  above — **9**, not 15, since the first-attach guard. **167 since the stack moved out of the
+  image, 2026-11-29.**)*
 
 *(This paragraph previously said the half "CANNOT GROW" and called the address the contract. That was
 wrong and would have told a future session that M2's entry path is blocked when it is not — see
@@ -568,6 +616,9 @@ strongest:
    which is why W8 cannot see whether the DEBUGGER installs a list; that is W10's job, below** — is
    resumed with **no temporary
    breakpoint** (so nothing the debugger planted can bring it back), left running a whole second,
+   *(**since 2026-11-29 with ONE temporary breakpoint, at `0x8100`, which the spin can never
+   reach** — W12's subject, below. The premise is unchanged: nothing the debugger planted can bring
+   the debuggee back.)*
    and then sent `CMD_PAUSE`. Its own run 8 is the **control**, `PAUSE_RUNNING_CONTROL=0` to
    disable: identical up to the pause, which is withheld, and nothing may come back — W3's
    argument, and without it a green W8 would not say the *pause* caused the break rather than the
@@ -599,7 +650,7 @@ strongest:
    IS WHAT MADE THIS A STANDING RED FOR A DAY.** `NTF_PAUSE`'s payload is
    `[id][reason][bp_addr][bank+1][string]` (`src/message.asm:342-362`) and `bp_addr` is the address
    of the **breakpoint** that stopped the program; `mf_nmi_button_pressed` passes `ld hl,0`
-   (`src/mf.asm:169`), because a manual break — button or poll — has none. So those two bytes are
+   (`src/mf.asm:169` then; the line has since moved), because a manual break — button or poll — has none. So those two bytes are
    `0x0000` by design on every remote, which the 2026-08-05 hardware capture of a real M1 press
    recorded verbatim (`payload=01 01 00 00 00 00`, with the PC arriving separately as
    `CMD_GET_REGISTERS` → `0x801C`). The first version of W8 asserted that field was the PC, reported
@@ -615,6 +666,29 @@ strongest:
    *debugger* address there. Shown red two ways — a ROM whose stackless branch reports zero
    (`PC 0x0000`, i.e. the old symptom reproduced from a genuinely broken stub) and one that puts
    `0x1234` in the breakpoint field.
+   **W11 AND W12 RIDE ON W8's PAUSE, AS W7 RIDES ON W6's PRESS** (2026-11-29) — one break, three
+   subjects, each with its own `RESULT` line in `pause-running.py`'s output, so a red names which.
+   A missing line is a red, never a pass, and neither is gated on W8's own verdict. Both also ride on
+   runs 9 and 10, which use the same client and print the same lines, but only run 8's are judged.
+   **W11 is the ORDER of the two replies** (issue #48). DZRP 2.2's `CMD_PAUSE`: *"The notification
+   must be sent AFTER the CMD_PAUSE response."* Until #48 the stub sent `NTF_PAUSE` first — W8's own
+   text said so and read either order — so W11 does not change what is read; `Dzrp.command`
+   collects a notification met on the way to its response, and "one was already collected when the
+   response arrived" is exactly "the notification came first". It is reported as its own verdict.
+   **W12 is issue #45**: a manual break used to leave a step's temporary breakpoints in memory as
+   `0xC7`, because the `RST 0` entry path was `clear_tmp_breakpoints`' only caller. W8's
+   `CMD_CONTINUE` now plants one temporary breakpoint over a seeded byte (`0x3C`) at an address the
+   spin never reaches, and after the pause that byte must read back. **W12 shows the byte is gone
+   after the break, NOT that the `RST 0` was ever planted in this run** — memory cannot be read while
+   the debuggee runs without stopping it, so a stub that never planted it would also pass. Planting
+   is covered elsewhere: by C10, through the same `set_tmp_breakpoint` path and bank, and by W12's
+   red against the pre-#45 ROM, cited in `pause-running.py`'s docstring: that ROM can only read
+   `0xC7` back if the breakpoint was planted.
+   **No bench result is recorded here for either**: this paragraph was written from the code, and
+   whether each has been shown red against the pre-fix ROM is for the bench run to record. **And
+   neither has run on hardware.** H7 delegates to `pause-running.py`, so a
+   hardware run would print W11's and W12's `RESULT` lines too; `hardware-check.py` does not judge
+   them.
    **W10 IS THE ONLY CHECK ANYWHERE THAT CAN SEE WHO INSTALLED THE COPPER LIST, AND W8 IS
    STRUCTURALLY BLIND TO IT.** Since 2026-08-15 the **debugger** arms the list at `cmd_init`, so an
    ordinary program is breakable with no source change — and W8's fixture arms it *itself*, which
@@ -797,7 +871,15 @@ strongest:
    (`0xFEC0`) let alone `main_end`, which `main.asm`'s `ASSERT` pins at or below `ROM_MAGIC_ADDR`
    (`0xFEA0`, and it only ever moves down) — so a defective stub writes into dead space, the red is a
    repeatable reading, and C18 and C15 below still pass. No new `ASSERT` is needed; the existing ones
-   pin it structurally with 224 bytes of margin. Shown red first, and the red **demonstrates** the
+   pin it structurally with 224 bytes of margin. *(**"Dead space" and "224 bytes" both went stale
+   on 2026-11-29**, when the 200-byte debug stack moved to `0xFE90`-`0xFF57`, just above the image's
+   end. `0xFF80` itself is still dead — `main.asm` now `ASSERT`s the stack's top at or below it, for
+   this check's sake — but the margin between the debugger's last used byte and the probe is **40
+   bytes**, and the region between the image's end and the probe is no longer empty. A defective stub
+   still writes `0xFF80` and nothing live.)* **And C23 seeds an RST 0 since issue #46**: a restore
+   now lands only over `0xC7`, so a restore aimed at C23's old seed would correctly do nothing and
+   the check would fail for the wrong reason. The seed is `0xC7` and its outcomes keep their meaning
+   — the seed still there means the write did not reach the debuggee's bank. Shown red first, and the red **demonstrates** the
    defect rather than inferring it: *"the debugger's own bank was written: MAIN_BANK 0xFF80 went 0x00
    to 0xC7"*.
    **NOT covered**: ~~neither check has run on hardware~~ — **both did, 2026-08-11**, and each
@@ -806,6 +888,26 @@ strongest:
    vacuity — see
    `doc/DZRP-TESTING.md`; the second route closes it in-suite, and the red-first pair closed it
    independently.
+   **C26 AND C27 ARE TWO MORE THINGS THE STUB DID AGAINST THE SPECIFICATION** (issues #46 and #47,
+   2026-11-29). **C26**: DZRP says memory is only restored *"if the (to be restored) memory value is
+   0xC7 (=RST0). I.e. if the debugged program has (self-) modified code, it is left untouched"*, and
+   `cmd_restore_mem` restored unconditionally — so a loader or decompressor that wrote over a patched
+   address had the client's stale byte put back over its own. It sets two breakpoints over a seed at
+   `0x9400`/`0x9401`, overwrites the first as "the program", restores both in one command, and
+   requires the first left alone **and the second restored** — the control is in the same command,
+   because a remote that restores nothing passes the first half trivially. The current byte is read
+   *before* `write_debuggee_byte`, for `set_tmp_breakpoint`'s reason: in ROM space the patched Alt ROM
+   serves reads in that state. **C27**: `send_ntf_pause` read the bank of the stop address live from
+   the MMU, and while the debugger runs slot 7 holds `MAIN_BANK`, so every stop at `0xE000` and up
+   was reported as bank+1 `0x5F`, the debugger's own. It now uses `slot_backup.slot7`, the byte
+   `CMD_GET_REGISTERS` reports slot 7 from. C27 runs a four-byte fixture at `0xE100`, stops on a
+   temporary breakpoint there and compares the notification's bank+1 with `CMD_GET_REGISTERS`'
+   slot 7 plus one, refusing as a precondition if that slot holds `MAIN_BANK` (C22's argument). It
+   puts the original bytes back: on hardware that is a live NextZXOS bank. Both sit above C18 and
+   C15, which reset the remote. **No bench result for either is recorded here, and neither has run
+   on hardware.**
+   **The suite is 27 since C26-C27 landed (issues #46/#47, 2026-11-29)**; the paragraph below is the
+   history before that, left as it was written.
    **The suite is 25 since C24-C25 landed (issue #41 — the honest refusal of `CMD_ADD_BREAKPOINT`
    and `CMD_REMOVE_BREAKPOINT`, which DeZog's `cspect` remote sends whenever a breakpoint is set in
    the editor and which the stub had answered with SILENCE), was 23 since C22-C23, 21 since
@@ -825,7 +927,12 @@ strongest:
    ROMs' bytes and carried a bump. It is `cmd_pause`, and it acknowledges and does nothing else:
    `cmd_loop` runs only while stopped, so there is nothing to pause, and writing `prgm_state`
    would clobber `PRGM_LOADING` and break the next `cmd_continue`'s "loading finished" branch.
-   **Every check in this suite is now green in the emulator**, which is also why
+   *(**Since issue #48 it is also reached from a poll break**, through `cmd_one`, so that the
+   `CMD_PAUSE` which woke the stub is answered before the `NTF_PAUSE` — W11. Still only while
+   stopped: `mf_nmi_button_pressed` sets `PRGM_STOPPED` before it runs the command. The notification
+   is sent by the break path, which knows a transition happened, and still not by `cmd_pause`.)*
+   **Every check in this suite is now green in the emulator**, *(true at 25 checks; whether C26 and
+   C27 are green is for the bench run to record, not this paragraph)* which is also why
    `test/hardware-check.py`'s `KNOWN_RED` table is empty: a red on a real Next is now a hardware
    finding by construction, with no known-red to hide behind.
    See `doc/DZRP-TESTING.md`. Like `test-esp`, not part of `make test`: it binds a host TCP port.
@@ -1424,8 +1531,8 @@ Two things the shortening may **never** touch, because they are interface rather
   | `M1`-`M10` | `test/run-mfselect.sh` | `make test-mfselect` |
   | `E1`-`E4` | `test/esp-echo-client.py` | `make test-esp` |
   | `U1`-`U6` | `test/run-unit-tests.sh` | `make test-unit` |
-  | `W1`-`W10` | `test/run-dzrp-stub.sh` | `make test-dzrp-stub` |
-  | `C1`-`C25` | `test/dzrp/conformance.py` | `test-dzrp-stub`, `test-dzrp`, `test-hardware` |
+  | `W1`-`W12` | `test/run-dzrp-stub.sh` | `make test-dzrp-stub` |
+  | `C1`-`C27` | `test/dzrp/conformance.py` | `test-dzrp-stub`, `test-dzrp`, `test-hardware` |
   | `B1`-`B2` | `test/run-ip-boundary.sh` | `make test-ip-boundary` |
   | `P1`-`P3` | `test/run-tx-patience.sh` | `make test-tx-patience` |
   | `N1`-`N8` | `test/run-client-status.sh` | `make test-client-status` |

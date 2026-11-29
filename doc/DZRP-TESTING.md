@@ -162,6 +162,13 @@ any CSpect result meant anything.
 
 ## Result against our own stub
 
+**2026-11-29, C26 and C27, and C23 seeds an RST 0 (issues #46 and #47) — NO RESULT IS RECORDED
+HERE YET.** The suite is **27** checks. This entry was written from the code on branch
+`fix/break-path-dzrp`, by an agent that did not run the bench; the measured line — passed, failed and
+unsupported of 27, with W1-W12 — belongs here once somebody has run `make test-dzrp-stub` on the
+branch. Both ROMs move (`commands.asm` and `message.asm` are common code), so this is not a test-only
+change and it carries a `make bump`. **Nothing in it has run on a Next.**
+
 **2026-08-05, `CMD_CLOSE` gets a check — `make test-dzrp-stub`: W1-W5 pass, and 15 passed, 0 failed,
 0 unsupported of 15.** C15 is new. **No ROM byte moved**: this is a test-only change, so both ROMs
 hash the same as `main`'s with `BUILD_TIME` pinned, and there is no `make bump`.
@@ -312,6 +319,8 @@ running it, so the shell kills itself — this cost two aborted commands before 
 | C23 | the same for `CMD_RESTORE_MEM`, whose byte is the client's as well as its address — see below |
 | C24 | **`CMD_ADD_BREAKPOINT` is answered, and its breakpoint id is honest** — see below |
 | C25 | `CMD_REMOVE_BREAKPOINT` is acknowledged — see below |
+| C26 | **`CMD_RESTORE_MEM` spares a byte the program overwrote**, and restores one it did not, in the same command — see below |
+| C27 | **a stop in slot 7 names the debuggee's bank** in `NTF_PAUSE`, not the debugger's — see below |
 
 ### C19, C20 and C21: breakpoints where ROM is mapped (issue #27)
 
@@ -466,6 +475,12 @@ the probe address through `CMD_WRITE_MEM`, drive the handler, and read the addre
 | **the seed** | it went somewhere else, and the only other place a 64K address at `0xE000+` can land is `MAIN_BANK` — **the defect** |
 | anything else | a third thing, reported as a third thing |
 
+**C23'S SEED IS AN RST 0 SINCE ISSUE #46 (2026-11-29)**, where it used to be `SLOT7_SEED` like C22's.
+A restore now lands only over a byte that still reads `0xC7` (C26), so a restore aimed at the old seed
+would correctly do nothing and C23 would report "untouched" — the defect's own signature — against a
+correct remote. The outcomes above keep their meaning with `0xC7` in the seed's row. `_seed_slot7`
+takes the seed as an argument for this; C22's is unchanged.
+
 **`MAIN_BANK` is also read directly, by a second route**, and that is what turns *"the write went
 where asked"* into *"the debugger's own bank was not written"* — the property the issue is actually
 about, asserted rather than inferred. MMU slot 5 is borrowed to put `MAIN_BANK` at
@@ -541,7 +556,9 @@ FAIL  C22 ... — the debugger's own bank was written: MAIN_BANK 0xFF80 went 0x0
 FAIL  C23 ... — the debugger's own bank was written: MAIN_BANK 0xFF80 went 0xC7 to 0xA5
 ```
 
-C23's `0xC7` is C22's stray `RST 0`, still there — the two checks corroborate each other. Against an
+C23's `0xC7` is C22's stray `RST 0`, still there — the two checks corroborate each other. *(That red
+was taken when C23 still seeded `SLOT7_SEED`. Since issue #46 C23 seeds `0xC7` itself, so a `0xC7`
+before C23's write no longer distinguishes C22's stray byte from C23's own seed.)* Against an
 earlier version of the checks, without the direct `MAIN_BANK` view, the same ROM gave
 *"0xFF80 is untouched"* byte-identically across two full runs. **All 21 other checks were green in
 every one of those runs, C18 and C15 included**, which is also what says the mis-routed write really
@@ -587,6 +604,50 @@ equally true of the defect.
 cable, replies read out of jnext's UART TX log, not a live peer — `CMD_INIT`, `CMD_WRITE_MEM`, `CMD_READ_MEM`, `CMD_SET_REGISTER`,
 `CMD_CONTINUE`, `CMD_PAUSE`, `CMD_GET_REGISTERS` over a joy-port cable. It sends neither
 `CMD_SET_BREAKPOINTS` nor `CMD_RESTORE_MEM`, so C22/C23's own subject is still unrun there.)*
+
+### C26: `CMD_RESTORE_MEM` restores only over an RST 0 (issue #46)
+
+DZRP: *"Memory is only restored if the (to be restored) memory value is 0xC7 (=RST0). I.e. if the
+debugged program has (self-) modified code, it is left untouched."* `cmd_restore_mem` wrote the
+client's byte back **unconditionally**, so a loader or decompressor that wrote over a patched address
+while the program ran got the stale byte the breakpoint had replaced put back over its own. It now
+reads the current byte and writes only over `0xC7`, on both of its paths (the swap-window one and
+`write_debuggee_byte`'s).
+
+**The read is taken BEFORE `write_debuggee_byte`, and that is C19-C21's rule.** In ROM space the
+patched Alt ROM — the image holding the `RST 0` — serves reads in this state, while with NR `0x8C`
+bit 6 set it would be the real, unpatched ROM. Same order `set_tmp_breakpoint` uses.
+
+**Two addresses in one restore, and the second is the control.** C26 seeds `0x3C` at `0x9400` and
+`0x9401`, sets breakpoints on both (a precondition: both must read `0xC7` afterwards), overwrites
+`0x9400` with `0x66` as "the program", and restores both in one `CMD_RESTORE_MEM`. `0x9400` must still
+read `0x66` and `0x9401` must read `0x3C` again. **A remote that restores nothing passes the first
+half trivially**, so the control has to come back in the same command. Bank 4, clear of C10's fixture,
+marker area and stack.
+
+The zsim unit tests `UT_14_cmd_restore_mem.*` seed `BP_INSTRUCTION` where they used to seed `0xFF`,
+for C23's reason: a restore aimed at anything else is now correctly a no-op.
+
+**Not covered:** a restore into **ROM space** over a byte the program could not have overwritten —
+the `write_debuggee_byte` arm is exercised by C19's own restore, not by C26. And hardware.
+
+### C27: a stop in slot 7 names the debuggee's bank (issue #47)
+
+`send_ntf_pause` read the bank of the stop address **live from the MMU**. While the debugger runs,
+MMU slot 7 holds `MAIN_BANK`, the bank it executes from, so every stop at `0xE000` and up was reported
+as bank+1 `0x5F` (94+1) — the debugger's own — and a client matching stops by (bank, address)
+misread all of them. It now reports `slot_backup.slot7` for slot 7, the same saved byte
+`CMD_GET_REGISTERS` reports slot 7 from; slots 0-6 hold the debuggee's banks while the debugger is
+stopped, so they stay live.
+
+C27 writes a four-byte fixture (`nop`, `nop`, `jr $`) at `0xE100` through `memory_loop`'s swap
+window, continues onto a temporary breakpoint at `0xE101`, and compares the notification's bank+1
+with `CMD_GET_REGISTERS`' slot 7 plus one. **If the debuggee's slot 7 holds `MAIN_BANK` the two agree
+by accident**, so that is refused as a precondition — C22's argument. It puts the original bytes back
+afterwards, because on hardware `0xE100` is in a live NextZXOS bank.
+
+**What C27 depends on is that `CMD_GET_REGISTERS`' slot 7 is right**, which C22/C23 establish for the
+same byte. It does not judge a stop below `0xE000`, which never had the defect.
 
 ### C24 and C25: the commands DeZog actually sends for a breakpoint (issue #41)
 
@@ -768,7 +829,11 @@ Both states are now reachable and both must work — W8 is the other one.
 What C12 asks is the narrow protocol question that *is* answerable today: the specification gives
 `CMD_PAUSE` a Length=1 response — the sequence number alone — with no exemption for a remote that
 is already stopped. **It is answered since issue #8, and C12 is green.** `cmd_pause`
-(`src/commands.asm`) sends that response and returns to `cmd_loop`.
+(`src/commands.asm`) sends that response and returns to `cmd_loop`. *(**Since issue #48
+(2026-11-29) it returns to whoever called `cmd_one`**: `cmd_loop`, as here, or the break path, which
+runs the command that woke a poll break and sends `NTF_PAUSE` only afterwards — DZRP 2.2's order.
+That case is **W11**, not C12. Either way the machine is already stopped when `cmd_pause` runs, and
+it still sends no notification of its own.)*
 
 **It was red until then, and the shape of the defect is worth keeping.** `commands.asm`'s jump
 table mapped command 7 to `cmd_not_supported`, which stores an error and jumps to `drain_main`, so
@@ -779,7 +844,11 @@ its own 2023 commit and untouched by the WiFi work or by issue #7 — so both bu
 it, and fixing it moved both ROMs' bytes.
 
 **Acknowledging is the whole of the fix, deliberately.** `cmd_loop` runs only while the debugger is
-stopped, so command 7 cannot arrive in any other state and there is nothing to stop. It must not
+stopped, so command 7 cannot arrive in any other state and there is nothing to stop. *(One state
+was missing from that, and it is documented rather than fixed since issue #48: a `CMD_PAUSE` sent
+while the debuggee runs **with the poll not running** — the "C" key off, or a serial build not on joy
+port 2 — is read by nothing, and the next break's drain discards it. It is never answered. See
+`cmd_pause`'s comment and the HOWTO's "When it will not work".)* It must not
 touch `prgm_state`: a client may legitimately send `CMD_PAUSE` before the first `CMD_CONTINUE` —
 check C12 does exactly that — so it can arrive while `prgm_state` is `PRGM_LOADING`, and
 overwriting that with `PRGM_STOPPED` would make the next `cmd_continue` skip its "loading finished"

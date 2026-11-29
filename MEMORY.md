@@ -5,6 +5,124 @@ decided, why, and what was rejected. Read this at the start of every session.
 
 ---
 
+## 2026-11-29 — The break path, made to follow the specification: four fixes, paid for by moving the stack out of the image
+
+**Built, issues #45, #46, #47 and #48, branch `fix/break-path-dzrp`.** All four were
+found at `eb58524` by reading the break path against DZRP, not by a symptom, and
+none has been seen to bite a user. **Nothing in this change has run on a Next.**
+
+**THE BYTES CAME FIRST, AND THEY CAME FROM A STACK.** The WiFi build had **9**
+bytes free (2026-08-15), and the four fixes cost 42. `debug_stack` — 200 bytes of
+nothing, `defs` in `data.asm` — moved to just **above** the image's end, at
+`0xFE90`-`0xFF57` in `MAIN_BANK`. A stack needs no initial contents and the
+`MEMCOPY` in `mf_rom.asm` copies the image and nothing after it, so the 200
+bytes cost the ROM nothing. Two `ASSERT`s bound it: its start is the image's end,
+and its top is at or below `0xFF80`, the byte C22/C23 read on the stated ground
+that nothing of the debugger's lives there. The unit-test builds keep the old
+declaration; they have no image. **This is the declared, `ASSERT`ed buffer that
+`main.asm` and `CLAUDE.md` require since issue #31**, and the opposite case to
+#31's font buffer: above the end, where no growth of the image reaches it.
+
+Measured from pinned builds, one commit at a time (`main_end`; free is
+`ROM_MAGIC_ADDR` `0xFE70` minus it):
+
+| | UART | WiFi |
+|---|---|---|
+| `main` | `0xF418`, 2648 free | `0xFE67`, 9 free |
+| stack moved | `0xF350`, 2848 | `0xFD9F`, 209 |
+| all four fixes | `0xF377`, **2809** | `0xFDC9`, **167** |
+
+Costs: #45 +3, #48 +19 UART / +22 WiFi, #47 +8, #46 +9. **TO RE-MEASURE AT MERGE**:
+the review found a defect in #48 (below) and it was being fixed when this was
+written, so these move.
+
+**Rejected: freeing the 42 bytes elsewhere** — by compressing strings or
+squeezing code. That spends engineering on bytes that ship, against 200 bytes
+that were carried for nothing; and nothing else at hand came near 42. The stack
+move is a one-off: the next 200 bytes have to be found in code.
+
+**The cost of the move, stated rather than discovered.** A stack that overflowed
+its 200 bytes now runs down into `rom_magic` at `0xFE70` — the RAM copy of the
+identity block — rather than into `data.asm`'s neighbours. (`nmi66h`'s magic
+check reads `magic_number_a`/`_b` in the image, not this block.)
+And the margin between the debugger's last byte and C22/C23's probe is 40 bytes,
+not the 224 `CLAUDE.md` quoted. Neither is staged by any run.
+
+**#48: A POLL BREAK ANSWERS ITS COMMAND BEFORE IT REPORTS THE STOP.** DZRP 2.2's
+`CMD_PAUSE`: *"The notification must be sent AFTER the CMD_PAUSE response."* The
+stub did the opposite — the poll path did not drain, sent `NTF_PAUSE`, and fell
+into `cmd_loop`, which then answered the pending `CMD_PAUSE`. **DeZog 3.7
+tolerated that on a real Next on 2026-08-11**, which this file recorded as the
+ordering "observed, and the real client handles it"; both entries are annotated
+in place. That stays a true fact about the client and is not evidence for the
+new order.
+
+`cmd_loop`'s body is now `cmd_one`, and the poll path calls it once — running
+whichever command woke it — before `send_ntf_pause`. `prgm_state` goes to
+`PRGM_STOPPED` first, before `nmi_return` re-arms the NMI, because a whole
+command now runs with the Copper firing and the poll's first question is whether
+a debuggee is `PRGM_RUNNING`. **A button press is unchanged**: drained, and
+notified at once.
+
+**Rejected: upstream's approach**, `send_ntf_pause` from `cmd_pause`
+(`maziac/dezogif`, checked at `71c7ad0`). It orders a poll break correctly and is
+wrong from `cmd_loop`, where the machine was already stopped: it reports a
+transition that did not happen and overwrites `PRGM_LOADING`, the two things
+issue #8 forbids. The notification belongs on the path that knows a transition
+happened. **Rejected: special-casing command 7** in the poll path. It costs
+parsing, and it is wrong for the other commands that can wake a running
+debuggee — a reconnecting client's `CMD_INIT` should be answered and then told
+the machine is stopped.
+
+**What it gives up.** A waking command that does not return takes the
+notification with it: `CMD_CONTINUE` (nothing to report), `CMD_CLOSE`, and
+`CMD_LOOPBACK`, which leaves through `main_loop.continue`. **A wake that is no
+command at all** — the module's `<id>,CONNECT` / `<id>,CLOSED`, the accepted
+"break on any byte" cost — times out in the receive, goes through `drain_main`
+to `main`, resets the session, and sends **no** `NTF_PAUSE`. Before #48 the
+session was lost the same way and a notification went out first.
+
+**AND ONE CASE IS DOCUMENTED, NOT FIXED: a `CMD_PAUSE` with the poll not running
+gets no response at all.** With the "C" key off, or a serial build not on joy
+port 2, nothing reads the link while the debuggee runs; the next break's drain
+discards the command. Fixing it needs the poll that is switched off. In
+`cmd_pause`'s comment, the HOWTO's "When it will not work" and the "C" key text.
+
+**A DEFECT IN #48 WAS FOUND IN REVIEW AND WAS BEING FIXED WHEN THIS WAS
+WRITTEN**: a re-attaching client's `CMD_INIT`, as the waking command, sets
+`PRGM_LOADING`, and the path afterwards overwrote it with `PRGM_STOPPED`. This
+entry describes `b23d418` and not the fix; whoever lands the fix records it.
+
+**#45: a manual break takes the step's temporary breakpoints out.** The `RST 0`
+entry path was `clear_tmp_breakpoints`' only caller, so a Pause or an M1 press
+during a Step Over left `0xC7` at the step's targets, and the next `CMD_CONTINUE`
+lost the opcodes they replaced. The call sits **after `MF_PAGE_OUT`**: with the
+Multiface paged in, `0x0000-0x3FFF` is its overlay, and an un-patch there would
+land in MF RAM.
+
+**#46: `CMD_RESTORE_MEM` restores only over `0xC7`**, as DZRP says, so a program
+that overwrote a patched address keeps its own byte. The current byte is read
+before `write_debuggee_byte`, for `set_tmp_breakpoint`'s reason: in ROM space
+the patched Alt ROM serves reads in that state. **C23 had to change with it**: it
+seeded a non-`0xC7` byte, at which a correct restore is now a no-op. It seeds an
+`RST 0`; the zsim `UT_14_cmd_restore_mem` cases likewise.
+
+**#47: `NTF_PAUSE` reports the debuggee's slot-7 bank**, from
+`slot_backup.slot7` — the byte `CMD_GET_REGISTERS` already used — where it read
+the live MMU and reported `MAIN_BANK` (0x5F) for every stop at `0xE000` and up.
+
+**Checks, and what they do not show.** C26 (#46) and C27 (#47) in the
+conformance suite, now 27 checks; W11 (#48's order) and W12 (#45) ride on W8's
+pause, W1-W12. **W12 shows the byte is gone after the break, not that it was
+planted**: memory cannot be read while the debuggee runs. Planting is C10's, and
+W12's red against the pre-#45 ROM. **No bench result is recorded in this entry**:
+it was written from the code by an agent that did not run the benches.
+**NOT COVERED**: hardware, all of it; DeZog driving the new order; a waking
+`CMD_LOOPBACK` or a non-command wake, which no run stages; a stack overflow into
+the identity block.
+
+---
+
 ## 2026-10-11 — Relicensed under MIT, upstream's licence; the GPLv3 decision is reversed
 
 **Decided (user).** The whole repository is MIT. `LICENSE` is upstream's MIT text
@@ -183,7 +301,8 @@ turn W10 into a second W8 — green, and testing nothing.
 guard, the rest for the key and its row). `main_end` UART `0xF394` → `0xF418`,
 WiFi `0xFDE3` → `0xFE67`, both against `ROM_MAGIC_ADDR` `0xFE70`. **WiFi headroom
 141 → 9 bytes**, taken with that known: **assume the WiFi build cannot grow at
-all** from here. A ROM moved,
+all** from here. *(Until 2026-11-29, when moving the debug stack out of the image
+took it to 209 and four fixes to 167 — see that entry.)* A ROM moved,
 so the merge carries a `make bump`.
 
 **A SECOND, SMALLER FINDING FROM MEASURING THAT: `CLAUDE.md`'s historical byte
@@ -1294,6 +1413,10 @@ both worked, and Shift+F5 closed the session cleanly. **So the ordering nobody
 had watched — the stub emits `NTF_PAUSE` BEFORE it answers `CMD_PAUSE`, and what
 `CSpectRemote` does with that was read off its minified source and never
 observed — is observed, and the real client handles it.**
+*(**ANNOTATED 2026-11-29: true of the build it was run on, and that order was
+reversed by issue #48** — DZRP 2.2 requires the `CMD_PAUSE` response first, and
+the stub now sends it first. This run is evidence that DeZog 3.7 tolerates the
+old order, not that the new one works; see the entry of 2026-11-29.)*
 
 **The red bytes are worth recording as a method.** DeZog highlights values that
 changed since the last stop, so the counter at 0x9000 lit up between the first
@@ -1570,6 +1693,8 @@ near a real Next**, and this project has twice been caught by jnext sitting on
 the safe side of reality. **DeZog itself has never driven it**: W8 speaks DZRP
 directly, so what a real client does with an `NTF_PAUSE` that arrives *before*
 its own `CMD_PAUSE` response is reasoned from CSpect's plugin and not observed.
+*(Observed on hardware the same day, see above; and the order itself was reversed
+on 2026-11-29, issue #48.)*
 **UART mode**: the poll is transport-agnostic and the serial build hands the joy
 ports back on resume, re-pointing UART0's RX at the ESP pin, so no PC byte can
 land while a debuggee runs — asynchronous break is a **WiFi-mode feature in

@@ -127,6 +127,12 @@ be read, so it cannot be edited and two instructions cannot be taken out of it �
 in it. If your program owns the Copper, prefer leaving the key alone and simply installing your list
 when the program runs: yours overwrites the debugger's, which is the supported route above.
 
+**And with it off, a Pause from the PC is not merely ignored — it is never answered.** Nothing reads
+the debug link while your program runs, so DeZog's `CMD_PAUSE` sits unread; if the program later
+stops on a breakpoint or an M1 press, the debugger empties the link on its way in and the command is
+thrown away. DeZog waits out its own timeout for a reply that never comes. With the break off, stop
+the program with a breakpoint or the M1 button, not with Pause. See "When it will not work" below.
+
 ## What it costs while it is in
 
 Measured with `make measure-poll-cost`:
@@ -177,6 +183,16 @@ mentioned first because it is the cheapest thing to rule out.
 
 Then seven states, in rough order of how likely they are to be met. None of them damages anything: in
 each, Pause simply does nothing until the state passes, and the M1 button always still works.
+
+**"Does nothing" is two different things, and the difference reaches DeZog** (documented 2026-11-29,
+issue #48). Where the poll is merely *delayed* — state 2, an esxDOS call — the Pause stays waiting in
+the link and is answered when the poll next runs. Where nothing reads the link until the debugger
+next takes control — **the "C" key off**, **a serial build with the cable anywhere but joy port 2**
+(state 1), and states 3 and 7 — the `CMD_PAUSE` is **never answered**: the debugger empties the link
+when it next takes control, and the command goes with it. (State 4 is the same unless your program
+puts a list with the two instructions back in the meantime.) DeZog then waits out its own timeout. What it does after that has not been observed for this
+command. This is documented rather than fixed: answering it would need something reading the link
+while your program runs, which is the very thing that is off.
 
 **1. A UART (serial) build with the cable on joy port 1.** Over a cable the break works on
 **joy port 2 only** — the stub's screen says which you have, on the line under the port
@@ -294,6 +310,16 @@ machine:
   DeZog shows the program stopped, with registers and a call stack.
 - DeZog reports the stop as **`Manual break`**, the same reason an M1 press gives. DZRP has no
   break reason meaning "the PC asked".
+- Since issue #48 (2026-11-29; the first build after `00.26` that carries it) the debugger answers
+  the Pause **before** it reports the stop, which is the order DZRP 2.2 asks for. Before that it reported the
+  stop first; DeZog 3.7 accepted either. The new order has not yet been tried on a real Next.
+
+**One wake is not a Pause, and it costs the session.** The break fires on *any* byte from the link,
+including the WiFi module's own `<id>,CONNECT` / `<id>,CLOSED` lines when a client connects or
+drops. Then there is no command to answer: the debugger gives up waiting for one, resets the debug
+session, and sends no stop report at all. It did the same before issue #48, except that a stop report
+went out first. A client that connects or disconnects while your program runs can therefore stop it
+and end the session; reconnect and carry on.
 
 If Pause does nothing: check the stub's screen reads `C = PC break on` at row 14 — if it says
 `off`, press **C**. On a **serial** build check it also reads `PC break: ready` rather than

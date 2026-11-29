@@ -396,7 +396,8 @@ run_client() {
     drops=$(grep -c 'inbound connection dropped' "$logfile" || true)
     stops=$(grep -c 'AT <- "AT+CIPSERVER=0"' "$logfile" || true)
     closes=$(grep -c 'AT <- "AT+CIPCLOSE=' "$logfile" || true)
-    listens=$(grep -c 'AT+CIPSERVER=1,.* — listening' "$logfile" || true)
+    # Either dash: jnext 1.1.63 (GH #382) turned the em dash in its log text into '-'.
+    listens=$(grep -cE 'AT\+CIPSERVER=1,.* (—|-) listening' "$logfile" || true)
     stop_stub
 }
 
@@ -486,7 +487,8 @@ count_log() {
     local logfile=$1
     stops=$(grep -c 'AT <- "AT+CIPSERVER=0"' "$logfile" || true)
     closes=$(grep -c 'AT <- "AT+CIPCLOSE=' "$logfile" || true)
-    listens=$(grep -c 'AT+CIPSERVER=1,.* — listening' "$logfile" || true)
+    # Either dash: jnext 1.1.63 (GH #382) turned the em dash in its log text into '-'.
+    listens=$(grep -cE 'AT\+CIPSERVER=1,.* (—|-) listening' "$logfile" || true)
 }
 
 # wait_for_sweep <logfile> <seconds> — poll until at least one AT+CIPCLOSE is in

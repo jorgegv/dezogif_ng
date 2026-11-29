@@ -522,7 +522,8 @@ if start_stub "$ROM_RECOVER" "$jlog4" "$shot4"; then
     # The COMMAND line, not the module's acknowledgement of it — jnext logs both
     # and counting the pair would double every recovery.
     stops=$(grep -c 'AT <- "AT+CIPSERVER=0"' "$jlog4" || true)
-    listens=$(grep -c 'AT+CIPSERVER=1,.* — listening' "$jlog4" || true)
+    # Either dash: jnext 1.1.63 (GH #382) turned the em dash in its log text into '-'.
+    listens=$(grep -cE 'AT\+CIPSERVER=1,.* (—|-) listening' "$jlog4" || true)
     stop_stub
     if [ "$rc" -eq 2 ]; then
         fail "N4 the client could not reach the stub at all, so nothing was tested"

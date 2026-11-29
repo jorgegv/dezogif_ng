@@ -375,7 +375,8 @@ if [ "$rc" -eq 10 ]; then
     fail "K1 the stub's listener never appeared — the run never got far enough to judge"
 elif ! at_sent "$OUT/cipsto-short.log" "AT+CIPSTO=$SHORT_STO"; then
     fail "K1 PRECONDITION: the ROM never sent AT+CIPSTO=$SHORT_STO, so nothing here is about it"
-elif ! grep -qF "AT+CIPSTO=$SHORT_STO — an inbound client" "$OUT/cipsto-short.log"; then
+# Either dash: jnext 1.1.63 (GH #382) turned the em dash in its log text into '-'.
+elif ! grep -qE "AT\+CIPSTO=$SHORT_STO (—|-) an inbound client" "$OUT/cipsto-short.log"; then
     fail "K1 PRECONDITION: the module did not accept AT+CIPSTO=$SHORT_STO"
 elif [ "$rc" -ne 0 ]; then
     fail "K1 the client could not complete its exchange (rc=$rc), so its silence proves nothing"

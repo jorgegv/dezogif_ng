@@ -126,6 +126,14 @@
 #          is asserted from the client's own FIXTURE line, because "the env var
 #          was set" is not evidence that it was honoured.
 #
+#   run 11
+#     W13  A RE-ATTACH'S CMD_INIT AS THE POLL'S WAKING COMMAND LEAVES prgm_state
+#          AT PRGM_LOADING (issue #48). The poll path runs the waking command
+#          before it notifies, so the NTF_PAUSE must not write PRGM_STOPPED over
+#          what cmd_init set, or the next CMD_CONTINUE skips its "loading
+#          finished" branch. Read out of MAIN_BANK through the slot-5 borrow,
+#          at the address the label table gives.
+#
 #     W7   THE SAME PRESS LEAVES backup.speed AND backup.io_next_reg ALONE
 #          (issue #37) — the same defect two bytes along, saved two and eleven
 #          instructions later by the same path, so a press while stopped handed
@@ -340,6 +348,8 @@ BACKUP_SPEED_ADDR=$(label_addr "$LIST" backup.speed) \
     || die "no backup.speed in $LIST — W7 cannot locate the byte it judges"
 BACKUP_IO_NEXT_REG_ADDR=$(label_addr "$LIST" backup.io_next_reg) \
     || die "no backup.io_next_reg in $LIST — W7 cannot locate the byte it judges"
+PRGM_STATE_ADDR=$(label_addr "$LIST" prgm_state) \
+    || die "no prgm_state in $LIST — W13 cannot locate the byte it judges"
 python3 -c 'import PIL' 2>/dev/null || die "python3 Pillow is required for W2's screen check"
 command -v mcopy >/dev/null || die "mtools (mcopy) is required to install the ROM into the SD image"
 
@@ -399,6 +409,7 @@ jlog8=$OUT/dzrp-stub-w8.log
 jlog8c=$OUT/dzrp-stub-w8c.log
 jlog9=$OUT/dzrp-stub-w9.log
 jlog10=$OUT/dzrp-stub-w10.log
+jlog11=$OUT/dzrp-stub-w11.log
 shot=$OUT/screenshots/dzrp-stub.png
 shot2=$OUT/screenshots/dzrp-stub-w2.png
 shot3=$OUT/screenshots/dzrp-stub-w3.png
@@ -409,6 +420,7 @@ shot8=$OUT/screenshots/dzrp-stub-w8.png
 shot8c=$OUT/screenshots/dzrp-stub-w8c.png
 shot9=$OUT/screenshots/dzrp-stub-w9.png
 shot10=$OUT/screenshots/dzrp-stub-w10.png
+shot11=$OUT/screenshots/dzrp-stub-w11.png
 
 jnext_pid=""
 cleanup() {
@@ -835,7 +847,8 @@ for line in open(sys.argv[1], errors='replace'):
         quiet = t
     m = ipd.search(line)
     if m:
-        frames.append((int(m.group(1)), int(m.group(2)), t, quiet))
+        c, n = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+        frames.append((int(c), int(n), t, quiet))
 
 for i in range(len(frames) - 2):
     (c1, n1, t1, q1), (c2, n2, _, _), (c3, n3, _, _) = frames[i:i + 3]
@@ -1438,6 +1451,48 @@ else
     fi
 fi
 
+# ===========================================================================
+# Run 11 - W13: A RE-ATTACH'S CMD_INIT AS THE POLL'S WAKING COMMAND (#48)
+#
+# Since #48 a poll break runs the command that woke it BEFORE it notifies. If
+# that command is CMD_INIT - a client re-attaching to a running debuggee - it
+# leaves PRGM_LOADING, and an NTF_PAUSE that writes PRGM_STOPPED after it makes
+# the next CMD_CONTINUE skip its "loading finished" branch. The verdict is
+# prgm_state itself, read out of MAIN_BANK by the slot-5 borrow W7 uses, at the
+# address the build's label table gives. Its own run so the debuggee it wakes
+# is a fresh, freely running one.
+# ===========================================================================
+log ""
+log "== run 11: a running debuggee woken by a re-attaching client's CMD_INIT"
+
+if ! start_stub "$jlog11" "$shot11"; then
+    fail "W13 the stub never listened on 127.0.0.1:$PORT for the re-attach run"
+else
+    set +e
+    w13_out=$(W13_WAKE_INIT=1 PRGM_STATE_ADDR="$PRGM_STATE_ADDR" DZRP_PORT="$PORT" \
+        DZRP_TIMEOUT="$DZRP_TIMEOUT" python3 "$PAUSE_RUNNING" 2>&1)
+    w13_rc=$?
+    set -e
+    stop_stub
+    printf '%s\n' "$w13_out" | sed 's/^/  | /'
+
+    w13_connects=$(grep -c "accepted as cid" "$jlog11" || true)
+    w13_ok=$(printf '%s' "$w13_out" | grep -c '^RESULT initstate OK ' || true)
+    w13_lines=$(printf '%s' "$w13_out" | grep -c '^RESULT initstate ' || true)
+
+    if [ "$w13_connects" -gt 4 ]; then
+        fail "W13 CONTAMINATED: $w13_connects connections in $jlog11 where this fixture makes 2"
+    elif [ "$w13_connects" -lt 2 ]; then
+        fail "W13 only $w13_connects connections in $jlog11 where this fixture makes 2, so nothing was tested"
+    elif [ "$w13_rc" -ne 0 ] || [ "$w13_lines" -eq 0 ]; then
+        fail "W13 precondition: the client rendered no verdict, so nothing was judged"
+    elif [ "$w13_ok" -eq 0 ]; then
+        fail "W13 $(printf '%s' "$w13_out" | sed -n 's/^RESULT initstate BAD //p' | head -1)"
+    else
+        pass "W13 a re-attach's CMD_INIT woke the debuggee and left prgm_state LOADING"
+    fi
+fi
+
 
 # ===========================================================================
 # Summary
@@ -1446,8 +1501,8 @@ fi
 log ""
 if [ "$failures" -ne 0 ]; then
     log "Diagnosis:"
-    log "  jnext logs:   $jlog  $jlog2  $jlog3  $jlog4  $jlog5  $jlog6  $jlog8  $jlog8c  $jlog9  $jlog10"
-    log "  screenshots:  $shot  $shot2  $shot3  $shot4  $shot5  $shot6  $shot8  $shot8c  $shot9  $shot10"
+    log "  jnext logs:   $jlog  $jlog2  $jlog3  $jlog4  $jlog5  $jlog6  $jlog8  $jlog8c  $jlog9  $jlog10  $jlog11"
+    log "  screenshots:  $shot  $shot2  $shot3  $shot4  $shot5  $shot6  $shot8  $shot8c  $shot9  $shot10  $shot11"
 fi
 
 exit "$((failures > 0 ? 1 : 0))"

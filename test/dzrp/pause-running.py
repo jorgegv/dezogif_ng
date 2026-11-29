@@ -129,7 +129,18 @@ green W8 is not evidence that the pause caused the break rather than the
 debuggee having stopped on its own, or never having run. It is the same argument
 W3 makes for C10. See run-dzrp-stub.sh's PAUSE_RUNNING_CONTROL.
 
-Environment: DZRP_HOST, DZRP_PORT, DZRP_TIMEOUT, W8_NO_PAUSE, W8_RUN_SECONDS.
+W13 (issue #48, review): THE WAKING COMMAND IS CMD_INIT, NOT CMD_PAUSE. With
+W13_WAKE_INIT set the client wakes the running debuggee with a CMD_INIT — a
+client re-attaching, which the design doc calls an ordinary path — and then
+reads prgm_state out of MAIN_BANK. Since #48 the poll path runs the waking
+command BEFORE it notifies; cmd_init leaves PRGM_LOADING, and an NTF_PAUSE that
+wrote PRGM_STOPPED after it made the next CMD_CONTINUE skip its "loading
+finished" branch (border colour never restored, flashing border never off).
+The verdict is the byte itself: PRGM_LOADING passes, PRGM_STOPPED is the defect.
+PRGM_STATE_ADDR comes from the build's label table, as W7's addresses do.
+
+Environment: DZRP_HOST, DZRP_PORT, DZRP_TIMEOUT, W8_NO_PAUSE, W8_RUN_SECONDS,
+W13_WAKE_INIT, PRGM_STATE_ADDR.
 Exit 0 means a verdict was rendered and is on stdout as a RESULT line; 1 means a
 precondition stopped the run before that, in which case nothing was judged.
 """
@@ -141,7 +152,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dzrp import (CMD_CONTINUE, CMD_GET_REGISTERS,  # noqa: E402
                   CMD_GET_TBBLUE_REG, CMD_INIT,
-                  CMD_PAUSE, CMD_READ_MEM, CMD_SET_REGISTER, CMD_WRITE_MEM,
+                  CMD_PAUSE, CMD_READ_MEM, CMD_SET_REGISTER, CMD_SET_SLOT,
+                  CMD_WRITE_MEM,
                   Dzrp, NTF_PAUSE, Timeout, init_payload, open_remote)
 
 HOST = os.environ.get("DZRP_HOST", "127.0.0.1")
@@ -162,6 +174,16 @@ STEAL_SELECT = os.environ.get("W9_STEAL_SELECT", "") not in ("", "0")
 # list. With it, W10 is green on a ROM that arms the Copper at CMD_INIT and red
 # on one that does not; W8's fixture arms it itself and so passes either way.
 NO_COPPER = os.environ.get("W10_NO_COPPER", "") not in ("", "0")
+# W13: wake the running debuggee with CMD_INIT instead of CMD_PAUSE.
+WAKE_INIT = os.environ.get("W13_WAKE_INIT", "") not in ("", "0")
+PRGM_LOADING = 2
+PRGM_STOPPED = 3
+# MAIN_BANK borrowed into MMU slot 5, exactly as W7 (nmi-while-stopped.py) and
+# C22/C23 do; an address below 0xE000 reaches memory_loop's direct path.
+MAIN_BANK = 94
+PROBE_SLOT = 5
+REGS_PAYLOAD = 37
+SLOT_BASE = 29
 
 # Inside 0x8000-0x9FFF, which CMD_INIT maps to bank 4 — the same window
 # conformance.py's own fixture uses, and clear of the debugger's slots 6 and 7.
@@ -251,6 +273,66 @@ SPIN = DBG_CODE + len(FIXTURE) - 2
 assert SPIN < TMPBP_ADDR, "W12's temporary breakpoint must be past the spin"
 
 
+def peek_main_bank(d, addr):
+    """One byte of MAIN_BANK at MAIN_SLOT address `addr`, through slot 5.
+
+    The borrow is asserted, as nmi-while-stopped.py's is: a CMD_SET_SLOT that
+    did nothing would read the debuggee's bank and report some byte nothing
+    writes. Slot 5 is put back from what CMD_GET_REGISTERS reported live.
+    """
+    body = d.command(CMD_GET_REGISTERS)
+    if len(body) != REGS_PAYLOAD:
+        raise SystemExit("PRECONDITION CMD_GET_REGISTERS answered %d payload bytes, expected %d"
+                         % (len(body), REGS_PAYLOAD))
+    was = body[SLOT_BASE + PROBE_SLOT]
+    d.command(CMD_SET_SLOT, bytes([PROBE_SLOT, MAIN_BANK]))
+    try:
+        body = d.command(CMD_GET_REGISTERS)
+        if body[SLOT_BASE + PROBE_SLOT] != MAIN_BANK:
+            raise SystemExit("PRECONDITION MMU slot %d reads %d after being set to MAIN_BANK: "
+                             "the borrow did not take" % (PROBE_SLOT, body[SLOT_BASE + PROBE_SLOT]))
+        probe = PROBE_SLOT * 0x2000 + (addr & 0x1FFF)
+        got = d.command(CMD_READ_MEM, b"\x00" + _w(probe) + _w(1))
+        if len(got) != 1:
+            raise SystemExit("PRECONDITION CMD_READ_MEM answered %d bytes, expected 1" % len(got))
+        return got[0]
+    finally:
+        d.command(CMD_SET_SLOT, bytes([PROBE_SLOT, was]))
+
+
+def wake_with_init(d):
+    """W13: a CMD_INIT wakes the poll; prgm_state must be PRGM_LOADING after."""
+    raw = os.environ.get("PRGM_STATE_ADDR", "")
+    try:
+        addr = int(raw, 0)
+    except ValueError:
+        print("PRECONDITION PRGM_STATE_ADDR is not an address: %r" % raw)
+        return 1
+    if not 0xE000 <= addr <= 0xFFFF:
+        print("PRECONDITION PRGM_STATE_ADDR = 0x%04X is not in MAIN_SLOT" % addr)
+        return 1
+    try:
+        d.command(CMD_INIT, init_payload(name="dezogif_ng-reattach"))
+        ntf = d.wait_notification()
+    except Timeout:
+        print("PRECONDITION no CMD_INIT response and NTF_PAUSE within %.0fs: the "
+              "CMD_INIT did not wake the running debuggee" % TIMEOUT)
+        return 1
+    if len(ntf) < 2 or ntf[0] != NTF_PAUSE or ntf[1] != BREAK_MANUAL:
+        print("PRECONDITION the notification was not a MANUAL_BREAK NTF_PAUSE (%s)"
+              % ntf[:2].hex())
+        return 1
+    state = peek_main_bank(d, addr)
+    if state == PRGM_LOADING:
+        print("RESULT initstate OK a re-attach's CMD_INIT left prgm_state LOADING (%d)" % state)
+    elif state == PRGM_STOPPED:
+        print("RESULT initstate BAD the NTF_PAUSE overwrote CMD_INIT's LOADING with "
+              "STOPPED (%d)" % state)
+    else:
+        print("RESULT initstate BAD prgm_state reads %d, neither LOADING nor STOPPED" % state)
+    return 0
+
+
 def main():
     d = Dzrp(open_remote("tcp:%s:%d" % (HOST, PORT), timeout=TIMEOUT),
              start_byte=None, base_timeout=TIMEOUT)
@@ -290,6 +372,9 @@ def main():
           % (DBG_CODE, RUN_SECONDS))
     sys.stdout.flush()
     time.sleep(RUN_SECONDS)
+
+    if WAKE_INIT:
+        return wake_with_init(d)
 
     if NO_PAUSE:
         print("CONTROL no CMD_PAUSE sent; waiting for a notification that must not come")

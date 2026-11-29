@@ -1545,14 +1545,17 @@ Two things the shortening may **never** touch, because they are interface rather
   | `L1`-`L5` | `test/run-baud.sh` | `make test-baud` |
   | `D1`-`D8` | `test/run-wifi-assoc.sh` | `make test-wifi-assoc` |
   | `J1`-`J6` | `test/run-uart-break.sh` | `make test-uart-break` |
-  | `H1`-`H7` | `test/hardware-check.py` | `make test-hardware` |
+  | `H1`-`H7`, `H7a`, `H7b` | `test/hardware-check.py` | `make test-hardware` |
   | `A0`-`A6` | `test/slot-ceiling-probe.py` | `make probe-slots` |
   | `B0`-`B5` | `test/vanished-peer-probe.py` | `make probe-vanished` |
   | `R0`-`R5` | `test/idle-drop-probe.py` | `make probe-idle-drop` |
   | `V1`-`V2` | `test/run-probes-jnext.sh` | `make probe-jnext` |
 
-  Two printed forms the ranges flatten, because a grep for a bare id meets them: **`E4` prints as
-  `E4a` and `E4b`**, two rows for one check; and **`screen-agreement.py`'s `P1`-`P3` are never
+  Three printed forms the ranges flatten, because a grep for a bare id meets them: **`E4` prints as
+  `E4a` and `E4b`**, two rows for one check; **`hardware-check.py`'s `H7a` and `H7b` print as
+  exactly that** — two rows judged off H7's single pause (W11's order, #48, and W12's temporary
+  breakpoint, #45), with no run of their own, so a grep for `H7 ` misses both; and
+  **`screen-agreement.py`'s `P1`-`P3` are never
   printed bare** — they carry the run's `G1`/`G2` label as a prefix (`--label`), so the line reads
   `PASS  G1 P1 …` and field 2 there is the G.
 

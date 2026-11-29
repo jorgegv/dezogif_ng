@@ -134,6 +134,14 @@
 #          finished" branch. Read out of MAIN_BANK through the slot-5 borrow,
 #          at the address the label table gives.
 #
+#     W14  THE SAME DEBUGGEE, RESUMED AND WOKEN AGAIN BY A CMD_LOOPBACK, LEAVES
+#          NOTHING WRITTEN ABOVE debug_stack.top (review of #48). The poll path
+#          runs the waking command through cmd_one_ended, one return address
+#          deeper than cmd_loop; cmd_loopback leaves by `pop af` and main_loop
+#          then ran two bytes high, pushing its frame over the word AT
+#          debug_stack.top. Four bytes there are seeded and must survive. Rides
+#          on W13's run, as W7 rides on W6's press.
+#
 #     W7   THE SAME PRESS LEAVES backup.speed AND backup.io_next_reg ALONE
 #          (issue #37) — the same defect two bytes along, saved two and eleven
 #          instructions later by the same path, so a press while stopped handed
@@ -350,6 +358,8 @@ BACKUP_IO_NEXT_REG_ADDR=$(label_addr "$LIST" backup.io_next_reg) \
     || die "no backup.io_next_reg in $LIST — W7 cannot locate the byte it judges"
 PRGM_STATE_ADDR=$(label_addr "$LIST" prgm_state) \
     || die "no prgm_state in $LIST — W13 cannot locate the byte it judges"
+STACK_TOP_ADDR=$(label_addr "$LIST" debug_stack.top) \
+    || die "no debug_stack.top in $LIST — W14 cannot locate the bytes it judges"
 python3 -c 'import PIL' 2>/dev/null || die "python3 Pillow is required for W2's screen check"
 command -v mcopy >/dev/null || die "mtools (mcopy) is required to install the ROM into the SD image"
 
@@ -1470,6 +1480,7 @@ if ! start_stub "$jlog11" "$shot11"; then
 else
     set +e
     w13_out=$(W13_WAKE_INIT=1 PRGM_STATE_ADDR="$PRGM_STATE_ADDR" DZRP_PORT="$PORT" \
+        W14_WAKE_LOOPBACK=1 STACK_TOP_ADDR="$STACK_TOP_ADDR" \
         DZRP_TIMEOUT="$DZRP_TIMEOUT" python3 "$PAUSE_RUNNING" 2>&1)
     w13_rc=$?
     set -e
@@ -1490,6 +1501,21 @@ else
         fail "W13 $(printf '%s' "$w13_out" | sed -n 's/^RESULT initstate BAD //p' | head -1)"
     else
         pass "W13 a re-attach's CMD_INIT woke the debuggee and left prgm_state LOADING"
+    fi
+
+    # W14 rides on the same client and the same connections, so W13's
+    # contamination arms above cover it. A W13 precondition stops the client
+    # before W14 is staged, and is reported as W14's precondition too.
+    w14_ok=$(printf '%s' "$w13_out" | grep -c '^RESULT loopsp OK ' || true)
+    w14_lines=$(printf '%s' "$w13_out" | grep -c '^RESULT loopsp ' || true)
+    if [ "$w13_connects" -gt 4 ] || [ "$w13_connects" -lt 2 ]; then
+        fail "W14 not judged: W13's run did not make the connections it should, see W13"
+    elif [ "$w13_rc" -ne 0 ] || [ "$w14_lines" -eq 0 ]; then
+        fail "W14 precondition: the client rendered no verdict, so nothing was judged"
+    elif [ "$w14_ok" -eq 0 ]; then
+        fail "W14 $(printf '%s' "$w13_out" | sed -n 's/^RESULT loopsp BAD //p' | head -1)"
+    else
+        pass "W14 a loopback-woken poll break wrote nothing above debug_stack.top"
     fi
 fi
 

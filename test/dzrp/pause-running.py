@@ -139,8 +139,16 @@ finished" branch (border colour never restored, flashing border never off).
 The verdict is the byte itself: PRGM_LOADING passes, PRGM_STOPPED is the defect.
 PRGM_STATE_ADDR comes from the build's label table, as W7's addresses do.
 
+W14 (review of #48): THE WAKING COMMAND IS CMD_LOOPBACK, AND IT RIDES ON W13's
+RUN. With W14_WAKE_LOOPBACK also set, the client resumes the debuggee W13
+stopped and wakes it again with CMD_LOOPBACK, whose handler leaves through
+main_loop.continue rather than returning. The verdict is four seeded bytes
+above debug_stack.top, which main_loop's frame reached when the poll path's
+extra return address left it two bytes high. See wake_with_loopback.
+
 Environment: DZRP_HOST, DZRP_PORT, DZRP_TIMEOUT, W8_NO_PAUSE, W8_RUN_SECONDS,
-W13_WAKE_INIT, PRGM_STATE_ADDR.
+W13_WAKE_INIT, PRGM_STATE_ADDR, W14_WAKE_LOOPBACK, STACK_TOP_ADDR,
+W14_IDLE_SECONDS.
 Exit 0 means a verdict was rendered and is on stdout as a RESULT line; 1 means a
 precondition stopped the run before that, in which case nothing was judged.
 """
@@ -152,8 +160,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from dzrp import (CMD_CONTINUE, CMD_GET_REGISTERS,  # noqa: E402
                   CMD_GET_TBBLUE_REG, CMD_INIT,
-                  CMD_PAUSE, CMD_READ_MEM, CMD_SET_REGISTER, CMD_SET_SLOT,
-                  CMD_WRITE_MEM,
+                  CMD_LOOPBACK, CMD_PAUSE, CMD_READ_MEM, CMD_SET_REGISTER,
+                  CMD_SET_SLOT, CMD_WRITE_MEM,
                   Dzrp, NTF_PAUSE, Timeout, init_payload, open_remote)
 
 HOST = os.environ.get("DZRP_HOST", "127.0.0.1")
@@ -176,6 +184,11 @@ STEAL_SELECT = os.environ.get("W9_STEAL_SELECT", "") not in ("", "0")
 NO_COPPER = os.environ.get("W10_NO_COPPER", "") not in ("", "0")
 # W13: wake the running debuggee with CMD_INIT instead of CMD_PAUSE.
 WAKE_INIT = os.environ.get("W13_WAKE_INIT", "") not in ("", "0")
+# W14: after W13, resume the debuggee and wake it with CMD_LOOPBACK. Rides on
+# W13's run; see wake_with_loopback.
+WAKE_LOOPBACK = os.environ.get("W14_WAKE_LOOPBACK", "") not in ("", "0")
+W14_SEED = bytes([0xA5, 0x5A, 0xC3, 0x3C])
+W14_IDLE_SECONDS = float(os.environ.get("W14_IDLE_SECONDS", "4"))
 PRGM_LOADING = 2
 PRGM_STOPPED = 3
 # MAIN_BANK borrowed into MMU slot 5, exactly as W7 (nmi-while-stopped.py) and
@@ -300,6 +313,92 @@ def peek_main_bank(d, addr):
         d.command(CMD_SET_SLOT, bytes([PROBE_SLOT, was]))
 
 
+def main_bank_io(d, addr, data=None, n=1):
+    """Read n bytes of MAIN_BANK at MAIN_SLOT address `addr`, or write `data`
+    there, through the slot-5 borrow peek_main_bank uses, asserted the same way."""
+    body = d.command(CMD_GET_REGISTERS)
+    if len(body) != REGS_PAYLOAD:
+        raise SystemExit("PRECONDITION CMD_GET_REGISTERS answered %d payload bytes, expected %d"
+                         % (len(body), REGS_PAYLOAD))
+    was = body[SLOT_BASE + PROBE_SLOT]
+    d.command(CMD_SET_SLOT, bytes([PROBE_SLOT, MAIN_BANK]))
+    try:
+        body = d.command(CMD_GET_REGISTERS)
+        if body[SLOT_BASE + PROBE_SLOT] != MAIN_BANK:
+            raise SystemExit("PRECONDITION MMU slot %d reads %d after being set to MAIN_BANK: "
+                             "the borrow did not take" % (PROBE_SLOT, body[SLOT_BASE + PROBE_SLOT]))
+        probe = PROBE_SLOT * 0x2000 + (addr & 0x1FFF)
+        if data is not None:
+            d.command(CMD_WRITE_MEM, b"\x00" + _w(probe) + data)
+            n = len(data)
+        got = d.command(CMD_READ_MEM, b"\x00" + _w(probe) + _w(n))
+        if len(got) != n:
+            raise SystemExit("PRECONDITION CMD_READ_MEM answered %d bytes, expected %d"
+                             % (len(got), n))
+        return got
+    finally:
+        d.command(CMD_SET_SLOT, bytes([PROBE_SLOT, was]))
+
+
+def wake_with_loopback(d, resume):
+    """W14: a CMD_LOOPBACK wakes the poll; nothing may be written above the stack.
+
+    The poll path runs the waking command through cmd_one_ended, so a handler has
+    TWO return addresses above it where cmd_loop gave it one. cmd_loopback leaves
+    by `pop af` / `jp main_loop.continue`, which dropped only one: main_loop then
+    ran with its [BC][DE] frame two bytes too high, its `pop bc` reading the word
+    AT debug_stack.top and every later turn pushing it back there. That word is
+    dead space in MAIN_BANK (the stack sits above the image), so it is seeded,
+    and the seed must survive. It is not merely re-written unchanged: C is the
+    border timer and is decremented once DE — here the .notify return address,
+    tens of thousands — counts out, so W14_IDLE_SECONDS of idling is what makes
+    the overwrite visible. The precondition is prgm_state STOPPED afterwards,
+    which only the poll break sets: a loopback served without one is not this.
+    """
+    raw = os.environ.get("STACK_TOP_ADDR", "")
+    try:
+        top = int(raw, 0)
+    except ValueError:
+        print("PRECONDITION STACK_TOP_ADDR is not an address: %r" % raw)
+        return 1
+    if not 0xE000 <= top <= 0xFFFF - len(W14_SEED):
+        print("PRECONDITION STACK_TOP_ADDR = 0x%04X is not in MAIN_SLOT" % top)
+        return 1
+    state_addr = int(os.environ["PRGM_STATE_ADDR"], 0)
+
+    if main_bank_io(d, top, data=W14_SEED) != W14_SEED:
+        print("PRECONDITION the seed did not land above debug_stack.top (0x%04X)" % top)
+        return 1
+    d.notifications.clear()
+    d.command(CMD_CONTINUE, resume)
+    time.sleep(RUN_SECONDS)
+    echo = b"W14-loopback"
+    try:
+        got = d.command(CMD_LOOPBACK, echo)
+    except Timeout:
+        print("PRECONDITION no CMD_LOOPBACK echo within %.0fs: it did not wake the "
+              "running debuggee" % TIMEOUT)
+        return 1
+    if got != echo:
+        print("PRECONDITION the loopback echoed %r, not %r" % (got, echo))
+        return 1
+    # Not judged: a loopback-woken break sends no NTF_PAUSE (design doc §0.2).
+    print("NOTE %d notification(s) after the loopback" % len(d.notifications))
+    time.sleep(W14_IDLE_SECONDS)
+    state = main_bank_io(d, state_addr)[0]
+    if state != PRGM_STOPPED:
+        print("PRECONDITION prgm_state reads %d after the loopback, not STOPPED: the "
+              "poll did not break in on it" % state)
+        return 1
+    now = main_bank_io(d, top, n=len(W14_SEED))
+    if now == W14_SEED:
+        print("RESULT loopsp OK nothing above debug_stack.top moved after a loopback-woken break")
+    else:
+        print("RESULT loopsp BAD main_loop wrote above debug_stack.top: %s became %s"
+              % (W14_SEED.hex(), now.hex()))
+    return 0
+
+
 def wake_with_init(d):
     """W13: a CMD_INIT wakes the poll; prgm_state must be PRGM_LOADING after."""
     raw = os.environ.get("PRGM_STATE_ADDR", "")
@@ -391,7 +490,10 @@ def main():
     time.sleep(RUN_SECONDS)
 
     if WAKE_INIT:
-        return wake_with_init(d)
+        rc = wake_with_init(d)
+        if rc == 0 and WAKE_LOOPBACK:
+            rc = wake_with_loopback(d, payload)
+        return rc
 
     if NO_PAUSE:
         print("CONTROL no CMD_PAUSE sent; waiting for a notification that must not come")

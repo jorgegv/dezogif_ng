@@ -822,7 +822,7 @@ EOF
 }
 
 # w5_collapsed_ms <log> — the milliseconds of busy wire that ate the split, if
-# the trio came out 15/6/1, and nothing otherwise.
+# the trio came out 15/6/1 or 15/7, and nothing otherwise.
 #
 # WHEN THE PRECONDITION DOES NOT ARISE, NAME WHY — because "it never happened"
 # is the message this check failed with three times and it sends the next reader
@@ -860,9 +860,18 @@ for line in open(sys.argv[1], errors='replace'):
         c, n = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
         frames.append((int(c), int(n), t, quiet))
 
-for i in range(len(frames) - 2):
-    (c1, n1, t1, q1), (c2, n2, _, _), (c3, n3, _, _) = frames[i:i + 3]
-    if (n1, n2, n3) == (15, 6, 1) and c2 == c3 and c1 != c2:
+# TWO COLLAPSED SHAPES. 15/6/1 is the one observed in 2026-08. jnext 1.4.x
+# also coalesces A's own two writes: A's header and A's last byte are both
+# buffered before the quiet moment, so B's 15 is framed first and A's 6+1 come
+# out as ONE 7-byte frame - 15/7, measured 2026-11-29 on every attempt of two
+# full runs. Same collapse, same cause (the wire was busy longer than the
+# fixture's 8 ms gap), so it is named the same way rather than reported as "the
+# precondition never happened", which sends the reader hunting a ROM defect.
+for i in range(len(frames) - 1):
+    (c1, n1, t1, q1), (c2, n2, _, _) = frames[i:i + 2]
+    n3, c3 = (frames[i + 2][1], frames[i + 2][0]) if i + 2 < len(frames) else (None, None)
+    if (c1 != c2 and n1 == 15 and
+            ((n2, n3) == (6, 1) and c2 == c3 or n2 == 7)):
         print("?" if t1 is None or q1 is None else str(t1 - q1))
         break
 else:

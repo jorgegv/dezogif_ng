@@ -1142,11 +1142,15 @@ cmd_restore_mem:
     ld h,a
     ; Get value
     call transport_read_byte
-    ; Set memory
-    ld (hl),a
-
-    ; Restore slot/bank
     ld e,a
+    ; Set memory — only over an RST 0 that is still there (issue #46; see .normal)
+    ld a,(hl)
+    cp BP_INSTRUCTION
+    jr nz,.restore_slot
+    ld (hl),e
+
+.restore_slot:
+    ; Restore slot/bank
     call restore_swap_slot
 
     ; Restore a
@@ -1179,8 +1183,23 @@ cmd_restore_mem:
     ld a,e	; The value to write. LD does not disturb the carry.
     jr c,.next
 
+    ; RESTORE ONLY A BYTE THAT IS STILL AN RST 0 (issue #46). DZRP: "Memory is
+    ; only restored if the (to be restored) memory value is 0xC7 (=RST0). I.e.
+    ; if the debugged program has (self-) modified code, it is left untouched."
+    ; A loader or a decompressor that wrote over a patched address while the
+    ; program ran has put the CURRENT byte there, and the value the client hands
+    ; back is the one it replaced — stale. Writing it unconditionally corrupted
+    ; the program.
+    ;
+    ; The read is taken here, BEFORE write_debuggee_byte, and that is the same
+    ; rule set_tmp_breakpoint follows: in ROM space it is the patched Alt ROM —
+    ; the image holding the RST 0 — that serves reads in this state, while with
+    ; NR 0x8C bit 6 set it would be the real, unpatched ROM.
+    ld a,(hl)
+    cp BP_INSTRUCTION
+    ld a,e	; The value to write. LD does not disturb Z.
     ; Set memory
-    call write_debuggee_byte
+    call z,write_debuggee_byte
 
 .next:
     ; Next address

@@ -38,6 +38,9 @@ answers are only interesting on silicon:
       its control. DELEGATED to pause-running.py, which is bench check W8.
       Milestone M2's acceptance criterion, and the half of it no emulator can
       settle. It first ran on hardware 2026-08-11 and passed, with its control.
+  H7a The same pause answers CMD_PAUSE before it sends NTF_PAUSE (#48; W11).
+  H7b The same pause takes the step's unreached temporary breakpoint out (#45;
+      W12). Both ride on H7's one pause and have no run of their own.
 
 H4 and H5 moved two rows of the plan's Appendix A off the "estimate" rung of its
 evidence ladder on 2026-08-05, with these checks' own numbers, and they keep
@@ -758,6 +761,14 @@ def h7_async_break(host, port, timeout, results):
     ok_check, why_check = pause_verdict(lines_check)
     print("--- end pause-running.py ---\n", flush=True)
 
+    h7_pause_row(rc_control, ok_control, why_control, rc_check, ok_check, why_check,
+                 results)
+    h7_riders(lines_check, results)
+
+
+def h7_pause_row(rc_control, ok_control, why_control, rc_check, ok_check, why_check,
+                 results):
+    """H7's own row: W8's verdict, with the control folded in. Unchanged in meaning."""
     if ok_control is None:
         results.add("H7", FAIL, "the control run rendered no verdict (exit %d); "
                                 "nothing was judged" % rc_control)
@@ -777,6 +788,67 @@ def h7_async_break(host, port, timeout, results):
         return
     results.add("H7", PASS, "CMD_PAUSE stopped a freely running debuggee, and the "
                             "control saw nothing")
+
+
+# H7a and H7b: W11 and W12, which ride on H7's one pause exactly as they ride on
+# W8's in run-dzrp-stub.sh. (tag, RESULT key, what a missing line means, PASS text).
+H7_RIDERS = (
+    ("H7a", "order",
+     "no notification was seen, so the order was never judged",
+     "a poll break answers CMD_PAUSE before it sends NTF_PAUSE (#48)"),
+    ("H7b", "tmpbp",
+     "the client never reached the read, so nothing was judged",
+     "a manual break takes the step's unreached temporary breakpoint out (#45)"),
+)
+
+
+def rider_verdict(lines, key):
+    """(ok, detail) from the check run's `RESULT <key>` line, or (None, "")."""
+    for line in lines:
+        for word, ok in (("OK", True), ("BAD", False)):
+            head = "RESULT %s %s" % (key, word)
+            if line == head or line.startswith(head + " "):
+                return ok, line[len(head):].strip()
+    return None, ""
+
+
+def h7_riders(lines_check, results):
+    """W11 AND W12 ON SILICON: the two subjects issue #48 and #45 added to the pause.
+
+    pause-running.py prints `RESULT order` and `RESULT tmpbp` beside W8's own
+    `RESULT pause`, and until this function nothing on the hardware bench read
+    them — so a real Next could send NTF_PAUSE first, or keep the step's RST 0,
+    and the run would still report H7 green. The semantics are run-dzrp-stub.sh's
+    W11 and W12, copied rather than reinvented, so the two benches cannot disagree
+    about what a verdict means:
+
+      * judged from the CHECK run only. The control sends no CMD_PAUSE, so it
+        prints neither line, and that is not a fault.
+      * NOT gated on H7. The client prints both before W8's verdict, and a red H7
+        with a green H7a is still a statement about the order the stub used.
+      * A MISSING LINE IS A FAIL, never a pass. The client omits both when it
+        returns early — no response to CMD_PAUSE, no notification — and silence
+        there means nothing was judged, which must not read as green.
+
+    SUB-ROWS, NOT H8/H9, deliberately. Both are judged off H7's single pause and
+    neither has a run of its own, which is the E4a/E4b shape rather than a new
+    check; and new top-level ids would have to be threaded through CLAUDE.md's
+    register for two rows that cannot run without H7. The ids H1-H7 are unmoved.
+
+    W13 (`RESULT initstate`) is NOT judged here, and is never printed in this
+    bench's runs: it needs W13_WAKE_INIT and the address of prgm_state, which
+    comes from the build's label table, and nothing over the socket can prove the
+    ROM on the Next is that build. A wrong address would read some other byte and
+    report it as a verdict.
+    """
+    for tag, key, missing, passed in H7_RIDERS:
+        ok, why = rider_verdict(lines_check, key)
+        if ok is None:
+            results.add(tag, FAIL, "precondition: %s" % missing)
+        elif not ok:
+            results.add(tag, FAIL, why)
+        else:
+            results.add(tag, PASS, passed)
 
 
 def read_screen_then_close(host, port, timeout, results):
@@ -951,7 +1023,7 @@ def main():
         # this sentence used to say "four" beside a tuple that a later check
         # could lengthen without anyone noticing — which is the headless
         # bench's hardcoded "5/5" in a second costume.
-        skipped = ("H2", "H3", "H4", "H5", "H7")
+        skipped = ("H2", "H3", "H4", "H5", "H7") + tuple(t for t, _, _, _ in H7_RIDERS)
         for tag in skipped:
             results.add(tag, SKIP, "nothing was listening; this check was NOT run")
         print("\nH1 failed, so nothing below it ran. The checks above are not %d "
@@ -978,6 +1050,8 @@ def main():
     # `RX Timeout` behind.
     if args.skip_async_break:
         results.add("H7", SKIP, "skipped at the caller's request")
+        for tag, _, _, _ in H7_RIDERS:
+            results.add(tag, SKIP, "skipped with H7, whose pause it rides on")
     else:
         h7_async_break(args.host, args.port, args.timeout, results)
 

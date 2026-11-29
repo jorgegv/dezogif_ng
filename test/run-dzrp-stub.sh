@@ -58,14 +58,16 @@
 #          precondition — three frames, from two connections, in the order that
 #          makes the collision — is asserted from the module's log, as W4's is.
 #          Its contamination guard is TWO-SIDED, unlike W2's, W3's and W4's, it
-#          KEEPS ITS LOG when it fails, it NAMES the race collapsing (15/6/1
-#          instead of 6/15/1) with the framing latency that caused it, and it
-#          RETRIES the staging up to W5_TRIES times in the same emulator run.
-#          All four are because it is the one check here with a history of
+#          KEEPS ITS LOG when it fails, and it NAMES the race collapsing (15/6/1
+#          or 15/7 instead of 6/15/1) with the framing latency that caused it.
+#          All three are because it is the one check here with a history of
 #          failing intermittently, and every one of those reds used to read "the
-#          precondition never happened". The retry re-attempts the SETUP and
-#          leaves the assertion alone; widening the fixture's gap would have
-#          been the other way and is refused. See the assertions.
+#          precondition never happened". SINCE 2026-11-29 (issue #49) THE
+#          STAGING IS NO LONGER A RACE: the fixture is handed this run's jnext
+#          log and waits for each write to be framed before making the next, so
+#          the 6/15/1 shape is produced by construction rather than by an 8 ms
+#          sleep against a wire whose drain follows host load. The retry it used
+#          to carry (W5_TRIES) is gone with the race. See run 5.
 #
 #   run 6
 #     W6   AN M1 PRESS WHILE THE DEBUGGER IS STOPPED LEAVES THE DEBUGGEE'S
@@ -311,20 +313,22 @@ SETTLE=${SETTLE:-2}
 # scratch tree.
 W5_CLIENT_PORT=${W5_CLIENT_PORT:-$PORT}
 
-# How many times W5 may re-run its whole setup — a FRESH EMULATOR BOOT each
-# time, not just the fixture — trying to get the race to stage. The loop below
-# carries the reasoning, including why retrying the run rather than the fixture,
-# and why this is not the same as widening the fixture's gap.
-#
-# THREE, because a single attempt is a coin toss on a gate: on 2026-08-11 the
-# race collapsed on three consecutive runs, and on other days it has not
-# collapsed in nineteen. Each extra attempt costs one emulator run, ~20 s, and
-# is paid only when an attempt collapses.
-#
-# `W5_TRIES=1` is the control: it restores exactly the single-attempt behaviour
-# this replaces, so the retry can be shown to be what removes the redness rather
-# than assumed to be.
-W5_TRIES=${W5_TRIES:-3}
+# W5_ONLY=1 RUNS RUN 5 AND NOTHING ELSE — a bench seam, added with issue #49
+# for two jobs the full bench cannot do cheaply. MEASURING THE STAGING: W5 is
+# one emulator run of ~20 s, against a full bench of many minutes, so "does it
+# stage every time" can be asked a dozen times instead of twice. AND RED-FIRST
+# AGAINST AN OLD ROM: a ROM from before issue #13's fix also predates the labels
+# W7, W13 and W14 look up in $LIST, so the full bench dies at pre-flight on it
+# before W5 is ever reached. W5 needs no label, so this mode skips the lookups
+# along with the runs that need them. It changes nothing about how W5 itself is
+# staged or judged, and the target `make test-dzrp-stub` never sets it.
+W5_ONLY=${W5_ONLY:-0}
+
+# W5_TRIES IS GONE (issue #49, 2026-11-29). It re-ran W5's whole emulator run
+# up to three times when the wall-clock fixture lost its race; the fixture now
+# paces its writes on the module's own framing lines, so there is no race left
+# to retry and a retry could only hide a regression in the pacing. See run 5.
+# Setting it does nothing.
 
 log()  { printf '%s\n' "$*"; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -351,6 +355,7 @@ label_addr() {
 [ -f "$SPLIT" ]      || die "W5 fixture not found: $SPLIT"
 [ -f "$NMI_STOPPED" ]|| die "W6/W7 fixture not found: $NMI_STOPPED"
 [ -f "$PAUSE_RUNNING" ] || die "W8 fixture not found: $PAUSE_RUNNING"
+if [ "$W5_ONLY" != 1 ]; then   # W5 needs no label; see W5_ONLY
 [ -f "$LIST" ]       || die "label table not found: $LIST (W7 needs it to locate its bytes)"
 BACKUP_SPEED_ADDR=$(label_addr "$LIST" backup.speed) \
     || die "no backup.speed in $LIST — W7 cannot locate the byte it judges"
@@ -360,6 +365,7 @@ PRGM_STATE_ADDR=$(label_addr "$LIST" prgm_state) \
     || die "no prgm_state in $LIST — W13 cannot locate the byte it judges"
 STACK_TOP_ADDR=$(label_addr "$LIST" debug_stack.top) \
     || die "no debug_stack.top in $LIST — W14 cannot locate the bytes it judges"
+fi
 python3 -c 'import PIL' 2>/dev/null || die "python3 Pillow is required for W2's screen check"
 command -v mcopy >/dev/null || die "mtools (mcopy) is required to install the ROM into the SD image"
 
@@ -563,6 +569,8 @@ print(sum(1 for i in range(0, len(raw), 3)
           if raw[i] == 255 and raw[i+1] == 0 and raw[i+2] == 0))
 "
 }
+
+if [ "$W5_ONLY" != 1 ]; then   # runs 1-4; see W5_ONLY
 
 # ===========================================================================
 # Run 1 — W1 and the conformance suite
@@ -781,6 +789,8 @@ else
     fi
 fi
 
+fi   # runs 1-4
+
 # ===========================================================================
 # Run 5 — W5: a command split across +IPD frames while a second client speaks
 #
@@ -836,6 +846,11 @@ EOF
 # busy for longer than the fixture's 8 ms gap, so the latency since the stub
 # last went quiet is what this measures: it is the number that discriminates,
 # and counting failures is not.
+#
+# A BACKSTOP SINCE 2026-11-29 (issue #49). The fixture now paces its writes on
+# the module's own framing lines, so the collapse this names cannot arise
+# unless that pacing regresses — in which case this is still the line that
+# says so. The "8 ms gap" above is the fixture as it was; it has no gap now.
 w5_collapsed_ms() {
     python3 - "$1" <<'EOF'
 import re, sys
@@ -886,59 +901,43 @@ w5_fail=""
 split_ok=""
 split_collapsed=""
 split_rc=0
-w5_tries=0
 
-# RETRY THE WHOLE EMULATOR RUN, WHICH IS NOT THE SAME AS WIDENING THE GAP. The
-# race collapses (see w5_collapsed_ms) whenever the wire is busy for longer than
-# the fixture's 8 ms, and the check then has nothing to judge.
+# ONE ATTEMPT, BECAUSE THE STAGING IS NO LONGER A RACE (issue #49, 2026-11-29).
+# The fixture paces its three writes on the module's own framing lines, read
+# out of $jlog5 as jnext writes them: A's header must be logged as a 6-byte
+# +IPD on A's cid before B writes, and B's command as a 15-byte one on B's cid
+# before A sends its last byte. So a run that does not stage is no longer an
+# expected event to be retried away — it is the fixture or the emulator doing
+# something new, and it fails with the fixture's own reason in the `  | `
+# block.
 #
-# THE UNIT OF RETRY IS THE RUN, FROM ONE OBSERVATION RATHER THAN A CONTROLLED
-# COMPARISON — n=1, and it is worth saying so. The first version of this re-ran
-# only the FIXTURE, three times inside one emulator run, on the assumption that
-# the collapse was transient. That assumption did not survive its first
-# encounter: on 2026-08-12 a run collapsed on all three in-run attempts at 11 ms
-# each, seconds apart, while the very next emulator run staged first time. The
-# reading is that the stub's flush timing is near enough constant within a run
-# and varies between runs, so re-running the fixture buys little and re-running
-# the emulator buys most of it.
+# THIS SUPERSEDES W5_TRIES, which re-ran the whole emulator up to three times
+# when the wall-clock version of the fixture lost its race. That retry made the
+# race HARMLESS without making it go away: it staged 8 of 28 attempts on one
+# afternoon under jnext 1.4.1 and 0 of 9 under a review the same day, and a run
+# failed whenever all three of its attempts collapsed. With nothing left to
+# race, a retry could only hide a regression in the pacing, so it is gone
+# rather than kept "to be safe".
 #
-# NOTHING RESTS ON THAT READING BEING RIGHT. If the collapse turned out to be
-# transient after all, retrying the run would still be correct — merely slower
-# than it needed to be, by one emulator boot per collapse.
-#
-# WHAT THIS DELIBERATELY DOES NOT DO IS WEAKEN THE ASSERTION. Each attempt is
-# judged by the same `w5_split_shape` on its own fresh log, the verdict below is
-# unchanged, and a run where every attempt collapsed still FAILS with the
-# latency that caused it. Raising DZRP_SPLIT_GAP was the other way to stop the
-# redness and is refused: that is tuning a race until it is green, and the gap
-# has both its edges measured in split-command.py.
-#
-# Each collapse is still REPORTED, because the latency is the number that
-# discriminates and this check is where it now accumulates. Retrying must make
-# the flake harmless, not invisible.
-#
-# `start_stub`'s redirection truncates $jlog5, so each attempt is judged on its
-# own log and the connection counts below stay per-attempt rather than summing.
-while : ; do
-    w5_tries=$((w5_tries + 1))
-
-    if ! start_stub "$jlog5" "$shot5"; then
-        # THIS ARM KEEPS ITS LOG TOO, and the first version of this work did not
-        # — which made "W5 keeps its log when it fails" a claim the code did not
-        # deliver, in the header comment and in CLAUDE.md, both unqualified. It
-        # is also the arm whose log is most obviously worth reading: the listener
-        # never appeared, and the only record of why is what jnext wrote on its
-        # way there. The redirection creates the file the instant jnext is
-        # forked, so the copy always succeeds — though an emulator that died
-        # before writing anything leaves it empty, which is itself the answer to
-        # "how far did it get". Measured: staged with a jnext that refuses to
-        # start, 0 bytes.
-        w5_fail="W5 the stub never listened on 127.0.0.1:$PORT for the split-command run"
-        break
-    fi
-
+# WHAT THIS DELIBERATELY DOES NOT DO IS WEAKEN THE ASSERTION. The shape is still
+# judged by `w5_split_shape` on the run's own log, independently of the
+# fixture's pacing, and the verdict below is unchanged.
+if ! start_stub "$jlog5" "$shot5"; then
+    # THIS ARM KEEPS ITS LOG TOO, and the first version of this work did not
+    # — which made "W5 keeps its log when it fails" a claim the code did not
+    # deliver, in the header comment and in CLAUDE.md, both unqualified. It
+    # is also the arm whose log is most obviously worth reading: the listener
+    # never appeared, and the only record of why is what jnext wrote on its
+    # way there. The redirection creates the file the instant jnext is
+    # forked, so the copy always succeeds — though an emulator that died
+    # before writing anything leaves it empty, which is itself the answer to
+    # "how far did it get". Measured: staged with a jnext that refuses to
+    # start, 0 bytes.
+    w5_fail="W5 the stub never listened on 127.0.0.1:$PORT for the split-command run"
+else
     set +e
-    split_out=$(DZRP_PORT="$W5_CLIENT_PORT" DZRP_TIMEOUT="$CONTROL_TIMEOUT" python3 "$SPLIT" 2>&1)
+    split_out=$(DZRP_PORT="$W5_CLIENT_PORT" DZRP_TIMEOUT="$CONTROL_TIMEOUT" \
+        DZRP_SPLIT_LOG="$jlog5" python3 "$SPLIT" 2>&1)
     split_rc=$?
     set -e
     stop_stub
@@ -946,21 +945,10 @@ while : ; do
     s_connects=$(grep -c "accepted as cid" "$jlog5" || true)
     split_ok=$(w5_split_shape "$jlog5")
     split_collapsed=$(w5_collapsed_ms "$jlog5")
-
-    { [ -n "$split_ok" ] || [ "$w5_tries" -ge "$W5_TRIES" ]; } && break
-    log "  W5 attempt $w5_tries did not stage${split_collapsed:+ (the race collapsed, $split_collapsed ms of busy wire)}; re-running"
-done
+fi
 
 if [ -z "$w5_fail" ]; then
     printf '%s\n' "$split_out" | sed 's/^/  | /'
-
-    # Said only when it is TRUE, which the first version of this line was not:
-    # it announced "staged on attempt N" whenever more than one attempt had been
-    # made, including runs where none of them staged. Caught by its own control,
-    # which is the only reason a line nobody reads twice got read.
-    if [ "$w5_tries" -gt 1 ] && [ -n "$split_ok" ]; then
-        log "  W5 staged on attempt $w5_tries of at most $W5_TRIES"
-    fi
 
     # THE CONTAMINATION GUARD IS TWO-SIDED, AND THE DEFICIT ARM IS THE ONE THAT
     # MATTERS HERE. An EXCESS means somebody else's client reached our stub, and
@@ -976,12 +964,17 @@ if [ -z "$w5_fail" ]; then
     # out of its loop on the first success) and split-command.py's connect() has
     # no retry, so its B, A and the fresh client afterwards make three.
     #
-    # THE RETRIES DO NOT MOVE THESE BOUNDS, and that is a property of retrying
+    # THE RETRIES DID NOT MOVE THESE BOUNDS, and that was a property of retrying
     # the RUN rather than the fixture: start_stub's redirection truncates the
     # log, so what is counted here is always one attempt's worth. An earlier
     # version re-ran the fixture inside one run and had to scale the upper bound
     # to 1 + 3 x attempts; retrying the emulator removed that complication
-    # rather than solving it.
+    # rather than solving it. (Since issue #49 there is one attempt and no
+    # retry at all; the bounds are unchanged.)
+    #
+    # A STAGING FAILURE IN THE FIXTURE LANDS IN THE DEFICIT ARM, and that is
+    # correct: the fixture stops before opening its third connection, prints
+    # "STAGING: <reason>" into the `  | ` block above, and nothing was tested.
     #
     # AND A GENUINE ISSUE-#13 RED STILL MAKES FOUR, which is what stops this arm
     # mislabelling the defect W5 exists to catch. The A and B verdicts in
@@ -1040,6 +1033,8 @@ if [ -n "$w5_fail" ]; then
 else
     pass "W5 a split command (cid $split_ok) got its own connection and payload, and the other client was answered too"
 fi
+
+if [ "$W5_ONLY" != 1 ]; then   # runs 6-11; see W5_ONLY
 
 # ===========================================================================
 # Run 6 — W6 and W7: an M1 press while the debugger is STOPPED
@@ -1529,6 +1524,8 @@ else
 fi
 
 
+fi   # runs 6-11
+
 # ===========================================================================
 # Summary
 # ===========================================================================
@@ -1536,6 +1533,11 @@ fi
 log ""
 if [ "$failures" -ne 0 ]; then
     log "Diagnosis:"
+    if [ "$W5_ONLY" = 1 ]; then
+        log "  jnext log:    $jlog5"
+        log "  screenshot:   $shot5"
+        exit 1
+    fi
     log "  jnext logs:   $jlog  $jlog2  $jlog3  $jlog4  $jlog5  $jlog6  $jlog8  $jlog8c  $jlog9  $jlog10  $jlog11"
     log "  screenshots:  $shot  $shot2  $shot3  $shot4  $shot5  $shot6  $shot8  $shot8c  $shot9  $shot10  $shot11"
 fi

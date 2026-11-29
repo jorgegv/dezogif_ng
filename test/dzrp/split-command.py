@@ -43,8 +43,10 @@ WHAT EACH ASSERTION IS FOR, since one fix does not cover both:
 Exit 0 if all of that holds, 1 otherwise, with the reason on stdout.
 """
 import os
+import re
 import socket
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dzrp  # noqa: E402
@@ -53,23 +55,31 @@ HOST = os.environ.get("DZRP_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DZRP_PORT", "11000"))
 TIMEOUT = float(os.environ.get("DZRP_TIMEOUT", "15"))
 
-# Seconds between the three writes, and it is bounded on BOTH sides — measured
-# against a headless jnext on 2026-08-05, not chosen:
+# THE THREE WRITES ARE PACED BY THE MODULE'S OWN LOG, NOT BY A CLOCK (issue
+# #49, 2026-11-29). Each write waits until jnext reports that the previous one
+# has been framed: A's header must be logged as a 6-byte `+IPD` on A's cid
+# before B writes, and B's command as a 15-byte one on B's cid before A sends
+# its last byte. With nothing else buffered at either moment, the module has
+# exactly one thing to frame each time, so the 6/15/1 shape is produced by
+# construction rather than won from a race.
 #
-#   below ~2 ms   the module frames A's header and A's payload as ONE `+IPD`
-#                 (it cuts one chunk per quiet moment, taking whatever has
-#                 accumulated), so there is no split left to test;
-#   above ~20 ms  the stub's own RX budget expires while it waits for the
-#                 continuation — ESP_RX_WAIT is ~100 ms of EMULATED time and
-#                 this emulator runs several times faster than real time — and
-#                 the command is abandoned with an RX timeout instead.
+# THIS REPLACES DZRP_SPLIT_GAP, A FIXED 8 ms SLEEP BETWEEN THE WRITES, and the
+# reason is the mechanism the bench measured rather than the number: jnext's
+# frame_ipd() frames only when the guest-bound wire is quiet, and under jnext
+# 1.4.x that wire drains in bursts of one emulated frame (~20 ms) whose timing
+# follows host load. Whenever the wire stayed busy longer than 8 ms, A's header
+# and B's command were both buffered at one quiet moment, B (the lower cid) was
+# framed first, and the split collapsed into 15/7 or 15/6/1 — measured staging
+# in 8 of 28 attempts one afternoon and 0 of 9 under a later review. A sleep
+# cannot be made right against a clock it does not see; waiting on the frame it
+# is waiting for can. Raising the gap was the refused alternative (it is tuning
+# a race), and the gap's own upper edge — the stub's per-byte RX budget — still
+# applies to the waits below: they are measured and printed every run.
 #
-# 8 ms sits between them with margin either way. Both edges were measured: a
-# 2 ms gap produced `+IPD,1,7`, and gaps of 5/10/20 ms were answered while
-# 40/80/160 ms were not. The bench asserts the resulting frame shape from the
-# module's log, so drifting out of this window FAILS rather than passing
-# vacuously.
-GAP = float(os.environ.get("DZRP_SPLIT_GAP", "0.008"))
+# WAIT is a bound, not a pace: a module that never frames what it was sent
+# makes the fixture stop with the reason, rather than hang or carry on.
+FRAME_LOG = os.environ.get("DZRP_SPLIT_LOG", "")
+WAIT = float(os.environ.get("DZRP_SPLIT_WAIT", "5"))
 
 # The register A asks for, and the register a spliced payload would ask for
 # instead. WRONG_REG is not a free choice: it is the low byte of B's frame
@@ -78,6 +88,58 @@ GAP = float(os.environ.get("DZRP_SPLIT_GAP", "0.008"))
 RIGHT_REG = 0x00        # machine ID
 WRONG_REG = 0x09        # peripheral 4 setting
 B_PAYLOAD = bytes([0x5A]) * WRONG_REG
+
+
+class Staging(Exception):
+    """The three frames could not be put on the wire in the order W5 needs."""
+
+
+class FrameLog:
+    """jnext's `+IPD` framing lines, read as the emulator writes them.
+
+    Both log formats, as the bench reads them (see W4's comment in
+    run-dzrp-stub.sh): before jnext 1.1.39 a frame was logged as
+    `+IPD,<cid>,<len>`, since then as `+IPD framing <len> byte(s) on cid <cid>`.
+    Only lines appended after this object was made are seen, and only whole
+    lines: jnext may be caught half way through writing one.
+    """
+    PATTERN = re.compile(rb'\+IPD,(\d+),(\d+)|\+IPD framing (\d+) byte\(s\) on cid (\d+)')
+
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        self.f.seek(0, os.SEEK_END)
+        self.partial = b""
+        self.queue = []
+
+    def _poll(self):
+        data = self.f.read()
+        if not data:
+            return
+        data = self.partial + data
+        lines = data.split(b"\n")
+        self.partial = lines.pop()
+        for line in lines:
+            for m in self.PATTERN.finditer(line):
+                if m.group(1):
+                    self.queue.append((int(m.group(1)), int(m.group(2))))
+                else:
+                    self.queue.append((int(m.group(4)), int(m.group(3))))
+
+    def skip(self):
+        """Forget every frame logged so far."""
+        self._poll()
+        self.queue = []
+
+    def next_frame(self, timeout):
+        """(cid, length) of the next frame logged, or None after `timeout`."""
+        deadline = time.monotonic() + timeout
+        while True:
+            self._poll()
+            if self.queue:
+                return self.queue.pop(0)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.001)
 
 
 def connect():
@@ -103,19 +165,52 @@ def read_reg(d, reg):
 
 
 def main():
-    import time
+    if not FRAME_LOG:
+        print("PRECONDITION: DZRP_SPLIT_LOG is not set, so the writes cannot be "
+              "paced by the module's own framing — nothing was tested")
+        return 1
+    try:
+        frames = FrameLog(FRAME_LOG)
+    except OSError as e:
+        print("PRECONDITION: cannot read the module's log %s (%s) — nothing was "
+              "tested" % (FRAME_LOG, e))
+        return 1
+
+    def expect(what, cid=None, length=None):
+        """The next frame the module logs, which must be the one named."""
+        got = frames.next_frame(WAIT)
+        if got is None:
+            raise Staging("no +IPD was framed within %.1fs of %s" % (WAIT, what))
+        if (cid is not None and got[0] != cid) or (length is not None and got[1] != length):
+            raise Staging("after %s the module framed %d byte(s) on cid %d, "
+                          "expected %s byte(s) on cid %s"
+                          % (what, got[1], got[0],
+                             "?" if length is None else length,
+                             "?" if cid is None else cid))
+        return got
 
     try:
         # B FIRST, AND THAT IS NOT COSMETIC. jnext cuts one `+IPD` per quiet
         # moment and scans its connections in cid order (esp_at.cpp,
-        # frame_ipd), so whichever connected first wins a tie. Opening B first
-        # therefore makes B's frame come out ahead of A's payload byte even if
-        # the two land in the same window, which is the order this check needs.
-        # The GAP below aligns arrival order the same way, so the two mechanisms
-        # agree instead of racing; the bench asserts the resulting frame order
-        # from the module's log rather than trusting either.
+        # frame_ipd), so whichever connected first wins a tie. It no longer
+        # decides anything — the paced writes below never leave two clients'
+        # bytes buffered at once — but it is the order every earlier run of
+        # this check used, and keeping it costs nothing.
+        #
+        # EVERY FRAME IS ACCOUNTED FOR, which is what lets "the next frame
+        # logged" mean "the frame for the write just made": each connection's
+        # CMD_INIT, then A's two register reads, and nothing else. Anything
+        # unexpected stops the fixture with the reason instead of being
+        # mistaken for A's header.
         b = connect()
+        cid_b = expect("B's CMD_INIT")[0]
         a = connect()
+        cid_a = expect("A's CMD_INIT")[0]
+        if cid_a == cid_b:
+            raise Staging("A and B were both framed on cid %d" % cid_a)
+    except Staging as e:
+        print("STAGING: %s — nothing was tested" % e)
+        return 1
     except Exception as e:
         print("could not open and initialise two connections (%s: %s) — "
               "nothing was tested" % (type(e).__name__, e))
@@ -124,7 +219,12 @@ def main():
     # --- what the two possible answers are, measured rather than assumed -----
     try:
         right = read_reg(a, RIGHT_REG)
+        expect("A's first register read", cid_a, 7)
         wrong = read_reg(a, WRONG_REG)
+        expect("A's second register read", cid_a, 7)
+    except Staging as e:
+        print("STAGING: %s — nothing was tested" % e)
+        return 1
     except Exception as e:
         print("PRECONDITION: could not read NextREG 0x%02X and 0x%02X cleanly "
               "(%s: %s) — nothing was tested"
@@ -146,11 +246,27 @@ def main():
         "B's frame starts 0x%02X, not 0x%02X — B_PAYLOAD is the wrong size, so "
         "a spliced payload would not ask for WRONG_REG" % (b_frame[0], WRONG_REG))
 
-    a.send_raw(a_frame[:6])         # length, sequence number and command ID
-    time.sleep(GAP)
-    b.send_raw(b_frame)             # a whole command, from somebody else
-    time.sleep(GAP)
-    a.send_raw(a_frame[6:])         # the register number
+    # Each write waits for the module to report the previous one framed. A
+    # staging failure here stops the fixture BEFORE the verdict: what follows
+    # would otherwise judge a shape that never happened. The bench reads the
+    # same log and asserts 6/15/1 independently of this.
+    try:
+        t0 = time.monotonic()
+        a.send_raw(a_frame[:6])     # length, sequence number and command ID
+        expect("A's 6-byte header", cid_a, 6)
+        t1 = time.monotonic()
+        b.send_raw(b_frame)         # a whole command, from somebody else
+        expect("B's whole command", cid_b, len(b_frame))
+        t2 = time.monotonic()
+        a.send_raw(a_frame[6:])     # the register number
+    except Staging as e:
+        print("STAGING: %s — nothing was tested" % e)
+        return 1
+    # Printed every run because they are what the stub's per-byte RX budget
+    # (ESP_RX_WAIT, ~100 ms) is spent against while it waits for A's payload.
+    print("staged: A's header framed %.0f ms after it was sent, B's command "
+          "%.0f ms after that (cid %d then %d)"
+          % ((t1 - t0) * 1000, (t2 - t1) * 1000, cid_a, cid_b))
 
     failed = False
 

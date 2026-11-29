@@ -137,6 +137,11 @@ import screen  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFORMANCE = os.path.join(HERE, "dzrp", "conformance.py")
 PAUSE_RUNNING = os.path.join(HERE, "dzrp", "pause-running.py")
+# Seconds between the control's hang-up and the check's connect. See
+# h7_async_break: the stub needs ~0.2 s to deal with the hang-up, and a check
+# connecting inside that window is either mistaken for a re-attach or loses its
+# CMD_INIT to the drain. A margin, not a measurement of anything.
+CONTROL_SETTLE = 1.0
 
 PASS, FAIL, SKIP, MEASURED = "PASS", "FAIL", "SKIP", "MEAS"
 
@@ -740,11 +745,29 @@ def h7_async_break(host, port, timeout, results):
 
     THE ORDER IS NOT ARBITRARY. The control leaves a debuggee running free —
     it never pauses it — and on hardware there is no "the emulator run ends" to
-    clean that up. What recovers it is the NEXT client's first byte, because
-    the poll breaks in on any traffic; so the real check both recovers the
-    machine and depends on the thing it is testing. A machine where the poll is
-    dead therefore fails the real check rather than passing a vacuous control,
-    which is the direction that fold has to fail in.
+    clean that up. What recovers it is the control's own HANG-UP: the module's
+    `<id>,CLOSED` is traffic, so the poll breaks in, finds no command, times out
+    and reaches drain_main. That still depends on the thing being tested — a
+    machine whose poll is dead keeps running the debuggee, never answers the
+    check's CMD_INIT, and fails the real check rather than passing a vacuous
+    control, which is the direction that fold has to fail in.
+
+    AND THE CHECK WAITS FOR THAT RECOVERY TO FINISH, which until 2026-11-29 it
+    did not. This docstring used to say the NEXT client's first byte recovered
+    the machine, and that is only one of three outcomes, chosen by how soon the
+    check connects after the control hangs up. Measured on a real Next, build
+    00.F1, sweeping that gap:
+      ~0 s (a bare subprocess start)  the check's CMD_INIT is the waking command,
+                                      answered and FOLLOWED by an NTF_PAUSE —
+                                      which pause-running.py then mistook for
+                                      the pause's own: H7a red, 3 of 3
+      0.12 s, 0.18 s                  the CMD_INIT lands in drain_main's 100 ms
+                                      drain and is discarded: no answer, exit 1,
+                                      the stub idle in main_loop — the 4th run
+      0.25 s, 0.5 s                   recovered first: clean, H7a green
+    The window is the stub's: ~97 ms of RX scan after the last byte, then
+    transport_drain's 100 ms of quiet. CONTROL_SETTLE is several times that, so
+    the check starts against a stub that is idle, not halfway through either.
 
     IT RUNS AFTER H3-H6's SUBJECTS AND BEFORE THE TEARDOWN. A stranded debuggee
     would poison anything that followed, and read_screen_then_close's docstring
@@ -756,6 +779,8 @@ def h7_async_break(host, port, timeout, results):
     print("\n--- pause-running.py: control, then the check ---", flush=True)
     rc_control, lines_control = run_pause_client(host, port, timeout, no_pause=True)
     ok_control, why_control = pause_verdict(lines_control)
+
+    time.sleep(CONTROL_SETTLE)
 
     rc_check, lines_check = run_pause_client(host, port, timeout, no_pause=False)
     ok_check, why_check = pause_verdict(lines_check)

@@ -175,10 +175,31 @@ real Next on 2026-08-11 and passed** — see the results section below.
 
 **It runs after H3-H5 and before the teardown**, and the order is not arbitrary. Its control leaves
 a debuggee running free — it never pauses it — and on hardware there is no "the emulator run ends"
-to clean that up. What recovers the machine is the *next* client's first byte, because the poll
-breaks in on any traffic; so the real check both recovers the machine and depends on the thing it
-is testing. A machine whose poll is dead therefore fails the real check rather than passing a
-vacuous control, which is the direction that fold has to fail in.
+to clean that up. ~~What recovers the machine is the *next* client's first byte~~ **What recovers
+it is the control's own hang-up** (corrected 2026-11-29): the module's `<id>,CLOSED` is traffic, so
+the poll breaks in, finds no command, times out and reaches `drain_main`. That still depends on the
+thing being tested — a machine whose poll is dead keeps running the debuggee and never answers the
+check's `CMD_INIT` — so the real check fails rather than passing a vacuous control, which is the
+direction that fold has to fail in.
+
+**And the check now waits a second for that to finish (`CONTROL_SETTLE`), because H7a went red 3 of
+3 on build `00.F1` without it — over a stub whose order was correct.** The stub takes ~0.2 s to
+deal with the hang-up (~97 ms of RX scan after the last byte, then `transport_drain`'s 100 ms of
+quiet), and where the check's connect lands in that window decides which of three things happens.
+Measured on a real Next, sweeping the gap between the control's exit and the check's start:
+
+| gap | what the check's `CMD_INIT` became | verdict |
+|---|---|---|
+| ~0 s (a bare subprocess start) | the waking command: answered, then **followed by an `NTF_PAUSE`** (#48's re-attach design), which `pause-running.py` then counted as arriving before the pause's own response | **H7a FAIL**, 3 of 3 |
+| 0.12 s, 0.18 s | read during `transport_drain` and **discarded**: no answer, the client exits 1, the stub idle in `main_loop` with its border cycling | **no verdict** — the 4th run |
+| 0.25 s, 0.5 s | a command to an idle stub | clean, **H7a PASS** |
+
+A raw trace of the first row puts the stale notification between `CMD_INIT`'s response and
+`CMD_WRITE_MEM`'s, a second before the pause — and the pause's own response and notification
+arriving in the right order, 6 ms apart. **The jnext bench never saw this** because it runs W8's
+control on a separate emulator run, so its check always attaches to a fresh machine. Both halves
+are fixed: the settle, and `pause-running.py` setting aside (and saying so) any notification
+collected before its `CMD_CONTINUE`.
 
 **If H7 leaves the Next unresponsive, press M1.** That is the recovery, and it is exactly the
 limitation M2 exists to remove — which is why a red here is worth a hardware evening.

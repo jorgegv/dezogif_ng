@@ -361,6 +361,23 @@ def main():
                bytes([0]) + _w(0) +
                bytes([0]) +
                _w(0) + _w(0))
+
+    # A NOTIFICATION FROM BEFORE THE RESUME IS NOT THIS PAUSE'S, AND ON HARDWARE
+    # THERE CAN BE ONE. The hardware bench runs the control FIRST on the same
+    # machine, and the control hangs up on a debuggee it left running. If this
+    # client connects inside the window in which the stub is still dealing with
+    # that hang-up, its own CMD_INIT is the byte that wakes the poll: it is
+    # answered, and then an NTF_PAUSE follows (issue #48's design for a
+    # re-attach). Measured 2026-11-29 on a real Next, build 00.F1: that NTF lands
+    # between CMD_INIT's response and CMD_WRITE_MEM's, and was being counted as
+    # "early" for the CMD_PAUSE a second later — H7a red three times over a stub
+    # whose order was correct. W11's subject is the notification that answers
+    # THIS resume, so anything collected before it is set aside, and said so.
+    # The jnext bench runs its control on a separate machine, so there this is 0.
+    if d.notifications:
+        print("NOTE %d notification(s) arrived before CMD_CONTINUE: the attach woke a "
+              "debuggee left running; not judged" % len(d.notifications))
+        d.notifications.clear()
     d.command(CMD_CONTINUE, payload)
 
     # W10 asserts this line. The fixture's shape is the whole precondition

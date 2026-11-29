@@ -942,8 +942,8 @@ strongest:
    next, so the 6/15/1 shape is built rather than raced for. Measured on jnext 1.4.1: **23 W5-only
    runs plus 2 full runs, all staged first time** — 8 of the W5-only runs under twelve extra busy
    loops on a 12-core host already at load 12, and both full `make test-dzrp-stub` runs 27/27 with
-   W1-W14 and exit 0 — against 8 of 28 attempts before. Still red-first: issue #13's parent ROM (`86ea11d`) stages and fails W5 3 of
-   3. `W5_TRIES` is gone with the race.)* which is also why
+   W1-W14 and exit 0 — against 8 of 28 attempts before. Still red-first: issue #13's parent ROM
+   (`86ea11d`) stages and fails W5 3 of 3. `W5_TRIES` is gone with the race.)* which is also why
    `test/hardware-check.py`'s `KNOWN_RED` table is empty: a red on a real Next is now a hardware
    finding by construction, with no known-red to hide behind.
    See `doc/DZRP-TESTING.md`. Like `test-esp`, not part of `make test`: it binds a host TCP port.

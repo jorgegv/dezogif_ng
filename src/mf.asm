@@ -183,6 +183,22 @@ mf_nmi_button_pressed:
     ; Disable MF
     MF_PAGE_OUT
 
+    ; TAKE THE STEP'S TEMPORARY BREAKPOINTS BACK OUT (issue #45). A Step Over or
+    ; Step Out resumes with up to two RST 0 bytes planted at the step's targets,
+    ; and the RST 0 entry path removes them on its way in. A manual break — this
+    ; path, button or poll — arrives BEFORE either target is reached, so until
+    ; this call nothing removed them: the debuggee kept 0xC7 at both addresses,
+    ; and the next CMD_CONTINUE overwrote tmp_breakpoint_1/2 with new targets,
+    ; losing the opcodes those bytes replaced for good.
+    ;
+    ; HERE, AFTER MF_PAGE_OUT, AND NOT EARLIER. While the Multiface is paged in
+    ; it overlays 0x0000-0x3FFF — its RAM half writable — so an un-patch of a
+    ; temporary breakpoint in that range would land in MF RAM and leave the
+    ; debuggee's 0xC7 where it was. From here slots 0 and 1 are the debuggee's
+    ; own mapping, slot_backup.slot7 is the debuggee's bank (.break_into_debuggee
+    ; copied it across), and that is exactly the state the RST 0 path clears in.
+    call clear_tmp_breakpoints
+
     ; Enter debugging loop
     jp cmd_loop
 

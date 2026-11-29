@@ -373,11 +373,22 @@ send_ntf_pause:
     call transport_write_byte
     ld a,h
     call transport_write_byte
-    ; Bank
+    ; Bank — the DEBUGGEE'S, which for slot 7 is not what the MMU says (issue
+    ; #47). While the debugger runs, MMU slot 7 holds MAIN_BANK, the bank it
+    ; executes from, so reading it live reported 0x5F (94+1) for every stop at
+    ; 0xE000 and up. The debuggee's slot-7 bank is in slot_backup.slot7, put
+    ; there by dbg_enter on a breakpoint and by .break_into_debuggee on an NMI
+    ; — the same byte cmd_get_registers reports slot 7 from. Slots 0-6 hold the
+    ; debuggee's banks while the debugger is stopped, so they stay live.
+    cp HIGH MAIN_ADDR	; A is still H. NC = slot 7
+    ld a,(slot_backup.slot7)	; LD does not disturb the carry
+    jr nc,.bank
+    ld a,h
     rlca : rlca : rlca ; Get slot
     and 0111b
     add REG_MMU
     call read_tbblue_reg
+.bank:
     inc a	; bank+1
     call transport_write_byte
     ; Empty reason string

@@ -344,12 +344,22 @@ send_4bytes_length_and_seqno:
 ;  -
 ; Changes:
 ;  A, E, BC
+;
+; .keep_state is the same notification WITHOUT the prgm_state write, for the
+; manual-break path in mf.asm (issue #48). That path sets PRGM_STOPPED itself
+; before nmi_return, and on a poll break it then runs the waking command BEFORE
+; notifying. If that command is CMD_INIT — a client re-attaching to a running
+; debuggee — it leaves PRGM_LOADING, and writing STOPPED over it here would
+; make the next CMD_CONTINUE skip its "loading finished" branch: the border
+; colour never restored, the flashing border cmd_init enabled never disabled.
+; The old order (notify, then the command) kept LOADING; this keeps it too.
 ;===========================================================================
 send_ntf_pause:
     ; LOGPOINT [CMD] send_ntf_pause: reason=${D}, breakpoint=${HL:hex}h (${HL})
     ; Change main state
     ld a,PRGM_STOPPED
     ld (prgm_state),a
+.keep_state:
     ; Write first byte to recognize message
     TRANSPORT_MESSAGE_START
     ; First length byte

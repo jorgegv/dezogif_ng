@@ -93,10 +93,14 @@ mf_hide:
 
 
 ;===========================================================================
-; Is called from the Multiface ROM when the NMI button was pressed.
-; This will send a pause notification and afterwards handle all "queued"
-; commands from DeZog.
-; Then the NMI is left.
+; Is called from the Multiface ROM when the NMI button was pressed, and by
+; mf_nmi_poll when the asynchronous-break poll breaks in.
+; The NMI is left first (nmi_return), then:
+;  - button press: the link is drained and a pause notification is sent;
+;  - poll break: the ONE command that woke the poll is received and run, and
+;    only then is the pause notification sent (issue #48: the CMD_PAUSE
+;    response must precede the NTF_PAUSE).
+; Either way it then enters cmd_loop for the rest of DeZog's commands.
 ; When entered:
 ;   SP is pointing to the MF.stack.
 ;   All other registers are from the debugged program.
@@ -234,10 +238,13 @@ mf_nmi_button_pressed:
     jr z,.notify
     call cmd_one_ended
 .notify:
-    ; Send pause notification
+    ; Send pause notification. .keep_state: prgm_state is already STOPPED
+    ; (set above, before nmi_return), and on a poll break the command just run
+    ; may have changed it on purpose — CMD_INIT leaves PRGM_LOADING, which must
+    ; survive to the next CMD_CONTINUE. See send_ntf_pause.
     ld d,BREAK_REASON.MANUAL_BREAK
     ld hl,0 ; bp address
-    call send_ntf_pause
+    call send_ntf_pause.keep_state
 
     ; Enter debugging loop
     jp cmd_loop

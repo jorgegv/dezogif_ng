@@ -34,6 +34,7 @@ import time
 
 PORT = 11000
 CMD_INIT = 1
+CMD_CLOSE = 2
 CMD_GET_REGISTERS = 3
 CMD_CONTINUE = 6
 
@@ -102,6 +103,17 @@ def main():
         sock2 = socket.create_connection(("127.0.0.1", PORT), timeout=10)
         sock2.settimeout(10)
         body = command(sock2, CMD_GET_REGISTERS)
+        # END THE SESSION WITH CMD_CLOSE BEFORE DROPPING THE SOCKET. A bare
+        # drop makes the module emit `<id>,CLOSED` while the stub waits in
+        # cmd_loop; that wakes the wait, fails to parse as +IPD and reaches
+        # drain_main, painting "RX Timeout" — on main's ROM as on any other
+        # (measured 2026-11-29: 848 bright-red pixels whenever the bench's
+        # frame-timed screenshot lands after this disconnect, 0 when before).
+        # So W2's verdict depended on a race with the screenshot. cmd_close
+        # does not touch last_error and leaves through `jp main`, so an error
+        # the ORPHANED notification raised is still on the screen afterwards,
+        # and the `<id>,CLOSED` then lands in main_loop, where it is harmless.
+        command(sock2, CMD_CLOSE)
         sock2.close()
     except (OSError, RuntimeError) as e:
         print("   FAILED: the stub did not serve a new client afterwards: %s" % e)

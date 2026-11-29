@@ -640,7 +640,9 @@ else
     # The precondition, asserted rather than assumed: the stub really did try to
     # send to a connection the module had already closed. Without this line the
     # rest of W2 would pass without having tested anything.
-    refused=$(grep -c "which is not open — answering ERROR" "$jlog2" || true)
+    # Either dash: jnext 1.1.63 (GH #382) turned the em dash in its log text into
+    # a hyphen, and a pattern pinned to one silently never matches the other.
+    refused=$(grep -cE "which is not open (—|-) answering ERROR" "$jlog2" || true)
 
     if [ "$connects" -gt 6 ]; then
         fail "W2 CONTAMINATED: $connects connections in $jlog2 where this fixture makes 2, so this verdict means nothing"
@@ -734,8 +736,15 @@ else
     # them. Without this W4 passes vacuously whenever the client's two writes
     # happen not to collide — which is most of the reason a race makes a bad
     # test. `AT ->` is the module talking, `AT <-` is the stub.
-    collided=$(grep -E 'AT (->|<-)' "$jlog4" \
-        | awk '/AT -> .*\+IPD,/ { if (prev) { hit++ } ; prev = 1 ; next }
+    #
+    # TWO LOG FORMATS, and the bench must read both. Before jnext 1.1.39 a frame
+    # went out through the module's queue() and was logged as an `AT -> "...
+    # +IPD,<cid>,<len>:..."` line. Since 1.1.39 (GH #327) it is pushed onto
+    # the guest wire directly and the only trace is `+IPD framing <len> byte(s)
+    # on cid <cid>`, so the old pattern matched nothing and W4, W5 and W6 failed
+    # their preconditions on runs that had in fact staged.
+    collided=$(grep -E 'AT (->|<-)|\+IPD framing [0-9]+ byte' "$jlog4" \
+        | awk '/AT -> .*\+IPD,|\+IPD framing [0-9]+ byte/ { if (prev) { hit++ } ; prev = 1 ; next }
                { prev = 0 }
                END { print hit + 0 }')
 
@@ -773,8 +782,13 @@ fi
 w5_split_shape() {
     python3 - "$1" <<'EOF'
 import re, sys
-frames = re.findall(r'\+IPD,(\d+),(\d+)', open(sys.argv[1], errors='replace').read())
-frames = [(int(c), int(n)) for c, n in frames]
+# Both jnext log formats; see W4's comment. Old: +IPD,<cid>,<len>. New:
+# "+IPD framing <len> byte(s) on cid <cid>" — note the order is reversed.
+frames = []
+for m in re.finditer(r'\+IPD,(\d+),(\d+)|\+IPD framing (\d+) byte\(s\) on cid (\d+)',
+                     open(sys.argv[1], errors='replace').read()):
+    frames.append((int(m.group(1)), int(m.group(2))) if m.group(1)
+                  else (int(m.group(4)), int(m.group(3))))
 for i in range(len(frames) - 2):
     (c1, n1), (c2, n2), (c3, n3) = frames[i:i + 3]
     if (n1, n2, n3) == (6, 15, 1) and c1 == c3 and c2 != c1:
@@ -805,7 +819,7 @@ w5_collapsed_ms() {
 import re, sys
 
 stamp = re.compile(r'^\[(\d+):(\d+):(\d+)\.(\d+)\]')
-ipd = re.compile(r'\+IPD,(\d+),(\d+)')
+ipd = re.compile(r'\+IPD,(\d+),(\d+)|\+IPD framing (\d+) byte\(s\) on cid (\d+)')
 
 def when(line):
     m = stamp.match(line)
@@ -1091,8 +1105,11 @@ import re, sys
 ipd = 0
 presses = 0
 for line in open(sys.argv[1], errors='replace'):
+    # Both jnext log formats; see W4's comment.
     if '+IPD,' in line:
         ipd += len(re.findall(r'\+IPD,\d+,\d+', line))
+    elif re.search(r'\+IPD framing \d+ byte', line):
+        ipd += 1
     if 'Delayed NMI button' in line:
         presses += 1
         if presses == 2:

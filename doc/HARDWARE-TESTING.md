@@ -161,6 +161,8 @@ which is not in the display file and which no `CMD_READ_MEM` can ever reach.
 | **H4** | Round-trip latency, **measured** |
 | **H5** | Throughput, **measured** |
 | **H7** | **Asynchronous break — milestone M2's acceptance criterion.** A freely running debuggee, resumed with no breakpoint, is stopped by `CMD_PAUSE`; plus its control run, in which the pause is withheld and nothing may come back. Delegated to `pause-running.py`, which is bench check W8 |
+| **H7a** | **The same pause answers `CMD_PAUSE` before it sends `NTF_PAUSE`** (issue #48) — the client's `RESULT order` line, which is bench check W11 |
+| **H7b** | **The same pause takes the step's unreached temporary breakpoint out** (issue #45) — the client's `RESULT tmpbp` line, which is bench check W12 |
 
 ### H7's subject had never run on silicon until 2026-08-11, and then it passed
 
@@ -181,6 +183,41 @@ vacuous control, which is the direction that fold has to fail in.
 **If H7 leaves the Next unresponsive, press M1.** That is the recovery, and it is exactly the
 limitation M2 exists to remove — which is why a red here is worth a hardware evening.
 `--skip-async-break` turns it off; everything above it is unaffected either way.
+
+### H7a and H7b ride on H7's one pause, and a missing verdict is a FAIL
+
+**Until branch `test/hw-check-w11` the hardware bench read only `RESULT pause`.**
+`pause-running.py` has printed `RESULT order` (W11, issue #48) and `RESULT tmpbp` (W12, issue #45)
+since branch `fix/break-path-dzrp`, and on a real Next both were printed and judged by nothing — so
+a machine that sent the `NTF_PAUSE` first, or was left holding the step's `RST 0`, came back with H7
+green. H7a and H7b judge them, with `run-dzrp-stub.sh`'s semantics copied rather than reinvented:
+
+- **judged from the check run only.** The control sends no `CMD_PAUSE` and prints neither line,
+  which is correct and not a fault.
+- **not gated on H7.** The client prints both before W8's own verdict, so a red H7 beside a green
+  H7a is still a statement about which order the stub used.
+- **a missing line is a FAIL.** The client omits both when it returns early — no response to
+  `CMD_PAUSE`, no notification — and then nothing was judged, which must not read as green. It
+  reports `precondition: …` so it is not mistaken for a wrong answer.
+
+What each row prints:
+
+    H7a  PASS  a poll break answers CMD_PAUSE before it sends NTF_PAUSE (#48)
+    H7a  FAIL  the NTF_PAUSE arrived before the CMD_PAUSE response
+    H7a  FAIL  precondition: no notification was seen, so the order was never judged
+    H7b  PASS  a manual break takes the step's unreached temporary breakpoint out (#45)
+    H7b  FAIL  0x8100 still holds the step's RST 0 after the break
+    H7b  FAIL  precondition: the client never reached the read, so nothing was judged
+
+**Sub-rows and not H8/H9, deliberately**: both are judged off H7's single pause and neither has a
+run of its own — the `E4a`/`E4b` shape rather than a new check — and H1-H7 are unmoved. They are
+skipped with H7, by `--skip-async-break` and when H1 fails.
+
+**W13 (`RESULT initstate`, issue #48's other half) is NOT judged here.** It needs a run woken by
+`CMD_INIT` and the address of `prgm_state`, which comes from the build's label table, and nothing
+over the socket can prove the ROM on the Next is that build — a wrong address would read some other
+byte and report it as a verdict. So the #48 claim that a re-attach leaves `PRGM_LOADING` is still
+emulator-only.
 
 ### H1 carries far more than its one line of code
 
@@ -369,6 +406,12 @@ that the stub emits the `NTF_PAUSE` **before** it answers `CMD_PAUSE`, and what 
 Pause stopped the program, `Manual break` was reported, registers and the source view populated,
 Continue and Pause again worked, and Shift+F5 closed cleanly. The procedure below is kept as the
 way to repeat it.
+
+*(**SUPERSEDED BY ISSUE #48** — branch `fix/break-path-dzrp`, build TBD. That ordering was the
+stub's and it was wrong: DZRP 2.2 says the notification must be sent **after** the `CMD_PAUSE`
+response, and #48 reverses it. So what DeZog handled on 2026-08-11 is the **old** order; the record
+above is what was observed then and stands as that. The new order is judged on hardware by **H7a**,
+and DeZog has not yet been watched handling it — step 4b is the way to do that.)*
 
     make pause-transparency
 
@@ -1280,6 +1323,10 @@ executed code on silicon:
 - ~~**DeZog has still never driven the asynchronous break.**~~ **It did, later the same day** —
   step 4b, including the `NTF_PAUSE`-before-its-own-response ordering that was read off CSpect's
   plugin and never observed. Nothing in M2 is now untested by a real client on real hardware.
+  *(**SUPERSEDED BY ISSUE #48** — branch `fix/break-path-dzrp`, build TBD: the stub now answers
+  `CMD_PAUSE` **before** it sends the `NTF_PAUSE`, as DZRP 2.2 requires, so the ordering observed
+  here is the old one. "Nothing in M2 is untested by a real client" is true of build `00.20` and not
+  of the reversed order, which H7a judges over DZRP and which DeZog has not yet driven.)*
 - **The poll under a LONG run.** H7's debuggee ran for one second — about fifty polls. Step 4a is
   the minutes-long version and has not been run on hardware.
 - **The poll's cost on a Next**, at any clock. 1288 T-states is jnext's, and the 3.5 MHz figure is

@@ -214,8 +214,8 @@ def main():
 
     # One call, order-independent: Dzrp.command reads frames until it sees this
     # command's sequence number and collects any notification on the way, so it
-    # does not matter that the stub emits the NTF_PAUSE first and answers
-    # CMD_PAUSE afterwards from cmd_loop.
+    # does not matter which order the stub uses. (Since issue #48 the response
+    # comes first; until then the NTF_PAUSE did. W11 judges the order.)
     try:
         body = d.command(CMD_PAUSE)
     except Timeout:

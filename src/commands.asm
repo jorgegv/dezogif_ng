@@ -599,12 +599,29 @@ cmd_continue:
 ; unchanged; what changed is its reason.
 ;
 ; NOTHING HERE MOVES BECAUSE OF THAT, AND THAT IS THE POINT WORTH KEEPING. The
-; break is caused by the POLL, not by this handler: by the time cmd_loop reads
-; command 7 the machine is already stopped and send_ntf_pause has already set
-; prgm_state to PRGM_STOPPED. So cmd_loop still runs only while stopped, there
-; is still nothing here to pause, and both of issue #8's prohibitions above —
-; do not touch prgm_state, do not send a notification — still hold for exactly
-; the reasons #8 gives them. C12 covers this handler; W8 covers the poll.
+; break is caused by the POLL, not by this handler: by the time command 7 is read
+; the machine is already stopped and mf_nmi_button_pressed has already set
+; prgm_state to PRGM_STOPPED. So this still runs only while stopped, there is
+; still nothing here to pause, and both of issue #8's prohibitions above — do
+; not touch prgm_state, do not send a notification — still hold for exactly the
+; reasons #8 gives them. C12 covers this handler; W8 covers the poll.
+;
+; SINCE ISSUE #48 IT IS REACHED FROM TWO PLACES, and the second is why the
+; notification is not sent here even though DZRP 2.2 wants it straight after
+; this response. On a poll break, mf_nmi_button_pressed runs the command that
+; woke it through cmd_one — this handler, when a client clicked Pause — and
+; sends the NTF_PAUSE itself once it returns. That is the "notification AFTER
+; the CMD_PAUSE response" the specification asks for, and it is in the place
+; that knows a transition happened. From cmd_loop it is C12's case: no
+; transition, no notification.
+;
+; AND ONE CASE GETS NO ANSWER AT ALL, which is documented rather than fixed. A
+; CMD_PAUSE sent while the debuggee runs with the PC break OFF — the "C" key, or
+; a serial build without the cable on joy port 2 — is read by nobody: nothing
+; polls the link while the debuggee has the machine. If the program then stops
+; on a breakpoint or an M1 press, the entry path DRAINS the link, which
+; discards it. So the client's Pause times out with no response. See
+; doc/ASYNCHRONOUS-BREAK-USER-HOWTO.md, "When it will not work".
 ;
 ; Upstream routed command 7 to cmd_not_supported, which stores an error and
 ; jumps to drain_main: the frame was consumed and NOTHING was sent, so a client

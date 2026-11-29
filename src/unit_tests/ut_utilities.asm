@@ -251,8 +251,8 @@ UT_copper_break_arm_refuses_re_attach:
     ; The "C" key is on, so the only thing that can refuse is the guard.
     MEMSETBYTE copper_break_enabled, 1
     ; A debuggee exists. PRGM_STOPPED is what a re-attach really sees: the poll
-    ; breaks in through send_ntf_pause, which sets it, before cmd_loop reads the
-    ; command that caused the break.
+    ; breaks in through mf_nmi_button_pressed, which sets it before the command
+    ; that caused the break is read (issue #48).
     MEMSETBYTE prgm_state, PRGM_STOPPED
 
     ; Clear the MF NMI gate so that "still clear" means "nothing installed".

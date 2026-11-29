@@ -119,7 +119,27 @@ W12's red against the pre-#45 ROM. **No bench result is recorded in this entry**
 it was written from the code by an agent that did not run the benches.
 **NOT COVERED**: hardware, all of it; DeZog driving the new order; a waking
 `CMD_LOOPBACK` or a non-command wake, which no run stages; a stack overflow into
-the identity block.
+the identity block. *(Review: the waking `CMD_LOOPBACK` is staged by W14 since,
+for its stack — see below.)*
+
+**THE REVIEW'S LAST FINDING: A LOOPBACK-WOKEN POLL BREAK LEFT `main_loop` TWO
+BYTES HIGH, AND ANY BREAK FOLLOWED BY A LOOPBACK LEFT IT FOUR.** `cmd_loopback`
+leaves by `pop af` / `jp main_loop.continue`, which assumes exactly one return
+address above it and `main_loop`'s `[BC][DE]` frame above that. The poll path's
+`cmd_one_ended` adds a second return address (+2). A break enters `cmd_loop` at
+`debug_stack.top` with no frame at all (+4, upstream's since the fork).
+`main_loop`'s pops then read the border timer from above the stack, and its
+pushes wrote there. That is dead space in `MAIN_BANK` since the stack move (on
+`main` it was `nmi_small_stack`), so the visible effect was the border cadence.
+**Fixed in `main.asm`, not in `cmd_loopback`:** `main_loop.continue` sets SP to
+`debug_stack.top-4`, where the frame always is on the idle path, so idle
+`CMD_LOOPBACK` is unchanged and the unit tests' stub of the label still works.
+**+5 bytes both ROMs**: `main_end` UART `0xF37C`, 2804 free;
+WiFi `0xFDCE`, **162** free. **Rejected: `jp main_idle`**, which resets the border
+timer and defers the reply's `TRANSPORT_END_MESSAGE` to the next poll. That
+changes idle behaviour. **W14** stages the poll half, red first against `7c59582`'s ROM
+(`a55ac33c` became `a25ac33c`: C counted down three times); the break half rests
+on reading the code.
 
 ---
 

@@ -932,7 +932,11 @@ strongest:
    stopped: `mf_nmi_button_pressed` sets `PRGM_STOPPED` before it runs the command. The notification
    is sent by the break path, which knows a transition happened, and still not by `cmd_pause`.)*
    **Every check in this suite is now green in the emulator**, *(true at 25 checks; whether C26 and
-   C27 are green is for the bench run to record, not this paragraph)* which is also why
+   C27 are green is for the bench run to record, not this paragraph)* *(**MEASURED 2026-11-29, jnext
+   1.4.1:** C1-C27 and W1-W14 green, but **W5 only in 8 of 12 runs**. W5 is a staging race, not a
+   stub defect. jnext drains the guest-bound wire in ~20 ms bursts, wider than the fixture's 8 ms
+   gap, so 20 of 28 attempts collapsed to 15/7 on every ROM tried, main's included. The bench now
+   names that collapse rather than calling it a missing precondition.)* which is also why
    `test/hardware-check.py`'s `KNOWN_RED` table is empty: a red on a real Next is now a hardware
    finding by construction, with no known-red to hide behind.
    See `doc/DZRP-TESTING.md`. Like `test-esp`, not part of `make test`: it binds a host TCP port.
@@ -1531,7 +1535,7 @@ Two things the shortening may **never** touch, because they are interface rather
   | `M1`-`M10` | `test/run-mfselect.sh` | `make test-mfselect` |
   | `E1`-`E4` | `test/esp-echo-client.py` | `make test-esp` |
   | `U1`-`U6` | `test/run-unit-tests.sh` | `make test-unit` |
-  | `W1`-`W12` | `test/run-dzrp-stub.sh` | `make test-dzrp-stub` |
+  | `W1`-`W14` | `test/run-dzrp-stub.sh` | `make test-dzrp-stub` |
   | `C1`-`C27` | `test/dzrp/conformance.py` | `test-dzrp-stub`, `test-dzrp`, `test-hardware` |
   | `B1`-`B2` | `test/run-ip-boundary.sh` | `make test-ip-boundary` |
   | `P1`-`P3` | `test/run-tx-patience.sh` | `make test-tx-patience` |

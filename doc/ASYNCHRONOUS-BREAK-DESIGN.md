@@ -355,6 +355,28 @@ program gets its echo and no `NTF_PAUSE`. A wake that is no command at all loses
 the session (§0, cost 5). And a `CMD_PAUSE` sent while the poll is not running gets no answer (cost
 6).
 
+**AND THE `CMD_LOOPBACK` CASE ALSO LEFT `main_loop` RUNNING ON A SKEWED STACK, found in review and
+fixed the same day.** The poll path runs the waking command through `cmd_one_ended`, so a handler
+has two return addresses above it where `cmd_loop` gave it one. `cmd_loopback` leaves by `pop af` /
+`jp main_loop.continue`, which drops one, so `main_loop` ran two bytes high: its `pop de` took the
+`.notify` return address as the border-timer count and its `pop bc` read the word at
+`debug_stack.top`. Every later turn pushed that word back. **A break by any route had the same shape
+four bytes wide**, and that part is upstream's: a break enters `cmd_loop` at `debug_stack.top` with
+no `main_loop` frame at all. Since the stack move, what sits above `debug_stack.top` is dead space
+in `MAIN_BANK`. So the damage was a wrong border cadence and stray writes there, never the debugger's
+own data.
+
+**The fix is `main_loop.continue` setting SP to `debug_stack.top-4` itself** — the only place
+`main_loop`'s frame ever sits, since every other way in is `main_idle` at `debug_stack.top`. So on
+the idle path it pops exactly the words `main_loop` pushed, and `CMD_LOOPBACK` behaves as before.
+It is in `main.asm` and not in `cmd_loopback`, so the `pop af` and the unit tests' `ret` stub of that
+label are unchanged. +5 bytes in both ROMs. **Bench check W14** rides on W13's run. It resumes the
+debuggee, wakes it with a `CMD_LOOPBACK`, idles, and requires four seeded bytes above
+`debug_stack.top` to be untouched. Red first, against `7c59582`'s ROM: *"main_loop wrote above
+debug_stack.top: a55ac33c became a25ac33c"*. The seed's low byte is the border timer's C, counted
+down three times, which is exactly the mechanism above. The break-path variant is not staged; the same instruction fixes
+it, and that half rests on reading the code.
+
 **Rejected.**
 - **Upstream's own approach, sending `NTF_PAUSE` from `cmd_pause`.** Upstream (`maziac/dezogif`,
   checked at `71c7ad0`) answers and then calls `send_ntf_pause` unconditionally, which also writes
@@ -367,7 +389,8 @@ the session (§0, cost 5). And a `CMD_PAUSE` sent while the poll is not running 
 **The check is W11**, on W8's run: the client observes which of the two arrived first.
 **NOT COVERED**: hardware — nothing in this change has run on a Next, and **DeZog has not driven the
 new order**; the 2026-08-11 run is of the old one. And the `CMD_LOOPBACK` and non-command cases above,
-which no run stages.
+which no run stages. *(The `CMD_LOOPBACK` case's stack is staged by W14 since review; that it sends
+no `NTF_PAUSE` is printed by the client and not judged.)*
 
 ---
 

@@ -1306,7 +1306,10 @@ cmd_loopback:
     ; Restore slot
     call restore_swap_slot
     ; Continue
-    pop af	; swallow return address
+    ; Swallow the return address. main_loop.continue sets SP itself, so this
+    ; no longer decides where main_loop's frame is; it stays because the unit
+    ; tests stub that label with a `ret` and rely on it.
+    pop af
     jp main_loop.continue
 
 

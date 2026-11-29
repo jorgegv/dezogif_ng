@@ -114,8 +114,11 @@ cmd_loop:
 ;
 ; `jp cmd_call` rather than `call`, so a handler's `ret` returns to whoever
 ; called this — and the stack holds exactly one return address while a
-; handler runs, as it did when cmd_loop called cmd_call itself. That depth is
-; load-bearing: cmd_loopback discards it with a `pop af`.
+; handler runs, as it did when cmd_loop called cmd_call itself. That depth WAS
+; load-bearing: cmd_loopback discards it with a `pop af`. It is not since
+; main_loop.continue sets SP itself — the poll path runs a handler through
+; cmd_one_ended with TWO return addresses above it, and that pop left main_loop
+; running 2 bytes high (review of #48). See main.asm's main_loop.continue.
 ;===========================================================================
 cmd_one:
     ; Receive length sequence number and command

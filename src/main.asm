@@ -222,11 +222,11 @@ main_loop:
     call transport_byte_available
     ; If so leave loop and enter command loop
     jp nz,cmd_loop
-.continue:
-    ; CMD_LOOPBACK writes its whole response and then jumps HERE
-    ; (commands.asm: `pop af` / `jp main_loop.continue`), bypassing cmd_loop
-    ; entirely — so this is the third and last place a completed message can
-    ; end up. Measured, not assumed: without it the loopback reply sat in the
+.end_message:
+    ; CMD_LOOPBACK writes its whole response and then comes HERE, by way of
+    ; .continue below (commands.asm: `pop af` / `jp main_loop.continue`),
+    ; bypassing cmd_loop entirely — so this is the third and last place a
+    ; completed message can end up. Measured, not assumed: without it the loopback reply sat in the
     ; buffer until the NEXT command arrived and was then delivered to whichever
     ; connection asked that one, which the DZRP suite saw as a timeout followed
     ; by a sequence mismatch.
@@ -277,6 +277,33 @@ main_loop:
     call change_border_color
     ld c,4
     jr main_loop
+
+; CMD_LOOPBACK'S WAY BACK IN, and the one entry to main_loop that does not come
+; down through main_idle. SP IS SET, NOT INHERITED. cmd_loopback leaves with
+; `pop af` on the assumption that it was called from cmd_loop with main_loop's
+; own [BC][DE] frame directly above that one return address — which holds only
+; when cmd_loop was reached from main_loop. Two other ways in break it:
+;
+;   - a poll break (issue #48) runs the waking command through cmd_one_ended,
+;     so a handler has TWO return addresses above it and the `pop af` drops
+;     one; main_loop then ran 2 bytes high, its `pop de` taking the .notify
+;     return address as a timer count and its `pop bc` a word above
+;     debug_stack.top.
+;   - any break (breakpoint, button, poll) enters cmd_loop with SP at
+;     debug_stack.top and NO main_loop frame at all, so main_loop ran 4 bytes
+;     high with both timer words read from above the stack. Upstream's, since
+;     the fork; above debug_stack.top there it was nmi_small_stack.
+;
+; main_loop's frame always sits at debug_stack.top-4: every other entry is
+; main_idle, which is reached only with SP = debug_stack.top (main_redraw, and
+; transport_wait_rx's expiry). So on the idle path this pops exactly the words
+; main_loop pushed, as the `pop af` did — CMD_LOOPBACK behaves as it did — and
+; on the other two it pops two dead words inside the stack instead of reaching
+; above it. Here and not in cmd_loopback, so commands.asm and the unit-test
+; stubs of this label keep the `pop af` contract they were written to.
+.continue:
+    ld sp,debug_stack.top-4
+    jr .end_message
 
 
 

@@ -103,6 +103,21 @@ cmd_loop:
     TRANSPORT_END_MESSAGE
     ; Wait on next command
     call transport_wait_rx
+    call cmd_one
+    jr cmd_loop
+
+
+;===========================================================================
+; Receives ONE command and executes it. cmd_loop's body, and also what
+; mf_nmi_button_pressed runs on a poll break, so that the command which woke
+; the stub is answered before the NTF_PAUSE goes out (issue #48).
+;
+; `jp cmd_call` rather than `call`, so a handler's `ret` returns to whoever
+; called this — and the stack holds exactly one return address while a
+; handler runs, as it did when cmd_loop called cmd_call itself. That depth is
+; load-bearing: cmd_loopback discards it with a `pop af`.
+;===========================================================================
+cmd_one:
     ; Receive length sequence number and command
     ld hl,receive_buffer
     ld de,receive_buffer.payload-receive_buffer
@@ -110,8 +125,16 @@ cmd_loop:
     ;ld a,BLUE
     ;out (BORDER),a
     ; Handle command
-    call cmd_call
-    jr cmd_loop
+    jp cmd_call
+
+
+; The same, with the response's message finished before returning, so that
+; whatever is written next starts a message of its own. A separate entry
+; because the macro is the transport's and mf.asm is assembled before it.
+cmd_one_ended:
+    call cmd_one
+    TRANSPORT_END_MESSAGE
+    ret
 
 
 /*

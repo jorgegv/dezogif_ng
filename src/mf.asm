@@ -158,17 +158,24 @@ mf_nmi_button_pressed:
     ; blocked on a response that can never come.
     ;
     ; Read and cleared in one place, so a button press after a poll break drains
-    ; normally. `call z,` because a zero flag from `or a` is "not a poll".
+    ; normally. `call z,` because a zero flag from `or a` is "not a poll". The
+    ; flags are kept on the stack for the end of this routine (issue #48), by
+    ; which point MF RAM, and the byte, are paged out.
     ld hl,MF.nmi_poll_break
     ld a,(hl)
     ld (hl),0
     or a
+    push af
     call z,transport_drain
 
-    ; Send pause notification
-    ld d,BREAK_REASON.MANUAL_BREAK
-    ld hl,0 ; bp address
-    call send_ntf_pause
+    ; STOPPED NOW, BEFORE nmi_return RE-ARMS THE NMI — not in send_ntf_pause,
+    ; which since issue #48 runs after it. Below, the poll path runs a whole
+    ; command with NMIs live and the Copper still firing, and mf_nmi_poll's
+    ; first question is whether prgm_state is PRGM_RUNNING: left RUNNING, the
+    ; next frame's poll would see the command's own bytes and break into the
+    ; DEBUGGER.
+    ld a,PRGM_STOPPED
+    ld (prgm_state),a
 
     ; L2 backup
     call save_layer2_rw
@@ -198,6 +205,39 @@ mf_nmi_button_pressed:
     ; own mapping, slot_backup.slot7 is the debuggee's bank (.break_into_debuggee
     ; copied it across), and that is exactly the state the RST 0 path clears in.
     call clear_tmp_breakpoints
+
+    ; A POLL BREAK ANSWERS THE COMMAND THAT CAUSED IT BEFORE IT REPORTS THE STOP
+    ; (issue #48). DZRP 2.2's CMD_PAUSE: "If a program is stopped a NTF_PAUSE
+    ; notification is sent as well. The notification must be sent AFTER the
+    ; CMD_PAUSE response." Until this change the NTF_PAUSE went out first and
+    ; cmd_loop answered the CMD_PAUSE afterwards. DeZog 3.7's cspect remote
+    ; tolerates that and was seen to on hardware; the specification does not.
+    ;
+    ; So the poll path receives and runs ONE command — whichever woke it, which
+    ; is CMD_PAUSE when a client asked — and only then sends the notification.
+    ; Generic rather than special-cased to command 7, which costs no parsing and
+    ; is right for the other commands too: a reconnecting client's CMD_INIT is
+    ; answered, then told the machine is stopped.
+    ;
+    ; WHAT IT GIVES UP, stated rather than discovered. A command that does not
+    ; return to its caller takes the notification with it: CMD_CONTINUE resumes
+    ; (nothing to report), CMD_CLOSE ends the session, and CMD_LOOPBACK leaves
+    ; through main_loop.continue — a client looping back at a RUNNING program
+    ; gets its echo and no NTF_PAUSE. And a wake that was not a command at all —
+    ; the ESP's own `<id>,CONNECT` line, the "break on any byte" cost — times out
+    ; in the receive and reaches drain_main exactly as it did from cmd_loop, the
+    ; difference being only that no notification precedes it there.
+    ;
+    ; A BUTTON PRESS IS UNCHANGED: nobody asked, the link was drained above, and
+    ; it notifies at once.
+    pop af
+    jr z,.notify
+    call cmd_one_ended
+.notify:
+    ; Send pause notification
+    ld d,BREAK_REASON.MANUAL_BREAK
+    ld hl,0 ; bp address
+    call send_ntf_pause
 
     ; Enter debugging loop
     jp cmd_loop

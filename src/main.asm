@@ -346,6 +346,32 @@ rom_magic_end:
 
 
 ;===========================================================================
+; THE DEBUG STACK LIVES ABOVE THE IMAGE, in MAIN_BANK's last bytes, which are
+; part of the bank and not of the ROM. The image ends exactly here (the ASSERT
+; above), mf_rom.asm's MEMCOPY copies the image and nothing after it, and a
+; stack needs no initial contents — so these 200 bytes cost the ROM nothing,
+; where in data.asm they were 200 bytes of a WiFi build that had 9 left.
+;
+; This is the declared, ASSERTed buffer main_end's comment above asks for, and
+; it is NOT issue #31's font buffer coming back: that one sat BELOW the image's
+; end, where code could grow into it, and nothing named its address. This one
+; is above the end, where nothing in the image can reach it, and it is named.
+;
+; `defs` emits into the assembler's device memory and SAVEBIN below stops at
+; the image's end, so not one of these bytes is in MAIN_BIN.
+;
+; ITS UPPER BOUND IS A BENCH'S DEAD SPACE. conformance.py's C22/C23 read
+; MAIN_BANK at 0xFF80 directly and require it untouched, on the stated ground
+; that nothing of the debugger's lives there. The stack must stay below it.
+;===========================================================================
+    ORG ROM_MAGIC_ADDR + ROM_MAGIC_SIZE
+debug_stack:	defs STACK_SIZE*2
+.top:
+    ASSERT debug_stack == 0xE000 + MF_ORIGIN_ROM+0x2000-MF.main_prg_copy
+    ASSERT debug_stack.top <= 0xFF80
+
+
+;===========================================================================
 ; Save bin file.
 ;===========================================================================
 

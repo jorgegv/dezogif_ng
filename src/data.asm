@@ -53,9 +53,19 @@ DEBUGGED_PRGM_USED_STACK_SIZE:  equ debugged_prgm_stack_copy.end-debugged_prgm_s
 STACK_SIZE: equ 100    ; in words
 
 
-; The debug stack begins here.
+; The debug stack begins here — IN THE UNIT-TEST BUILDS ONLY.
+;
+; In a ROM build it is NOT in this file, and that is a byte-budget decision:
+; 200 bytes of nothing were being carried in the 8 KB image, in the one bank
+; whose WiFi build had 9 bytes left. main.asm places it ABOVE the image, at
+; ROM_MAGIC_ADDR+ROM_MAGIC_SIZE, in the part of MAIN_BANK that mf_rom.asm's
+; MEMCOPY never writes — a stack needs no initial contents. See there for the
+; ASSERTs that bound it. The unit-test builds have no image and no 8 KB limit,
+; so they keep the old declaration.
+ IFDEF UNIT_TEST
 debug_stack:	defs STACK_SIZE*2, 0xAA
 .top:
+ ENDIF
 
 
 ; Small stack used for special purpose by NMI.

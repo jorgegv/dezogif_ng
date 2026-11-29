@@ -939,10 +939,10 @@ strongest:
    names that collapse rather than calling it a missing precondition.)* *(**AND SINCE 2026-11-29 W5
    STAGES EVERY TIME, issue #49.** The fixture no longer sleeps 8 ms between its writes: it is
    handed the run's jnext log and waits for each write to be logged as framed before making the
-   next, so the 6/15/1 shape is built rather than raced for. Measured on jnext 1.4.1: **23 of 23**
-   W5-only runs staged first time, 8 of them under twelve extra busy loops on a 12-core host already
-   at load 12, plus two full `make test-dzrp-stub` runs, 27/27 with W1-W14 and exit 0 — against 8 of
-   28 attempts before. Still red-first: issue #13's parent ROM (`86ea11d`) stages and fails W5 3 of
+   next, so the 6/15/1 shape is built rather than raced for. Measured on jnext 1.4.1: **23 W5-only
+   runs plus 2 full runs, all staged first time** — 8 of the W5-only runs under twelve extra busy
+   loops on a 12-core host already at load 12, and both full `make test-dzrp-stub` runs 27/27 with
+   W1-W14 and exit 0 — against 8 of 28 attempts before. Still red-first: issue #13's parent ROM (`86ea11d`) stages and fails W5 3 of
    3. `W5_TRIES` is gone with the race.)* which is also why
    `test/hardware-check.py`'s `KNOWN_RED` table is empty: a red on a real Next is now a hardware
    finding by construction, with no known-red to hide behind.
@@ -1657,7 +1657,8 @@ Two things the shortening may **never** touch, because they are interface rather
   *(**SUPERSEDED 2026-11-29, issue #49: `W5_TRIES` IS GONE.** It made the race harmless without
   making it go away, and with the staging no longer a race a retry could only hide a regression in
   the pacing. W5 is one emulator run again. Its re-runnable controls are now `W5_ONLY=1` (run 5 and
-  nothing else — what made 20 determinism runs and a red-first against a pre-label ROM affordable),
+  nothing else — what made 23 W5-only runs plus 2 full runs, all staged first time, and a red-first
+  against a pre-label ROM affordable),
   `DZRP_SPLIT_WAIT=0.0001` (a wait that cannot be met: `STAGING:` in the block and the deficit arm's
   red), and `W5_CLIENT_PORT` as before.)*
 

@@ -20,7 +20,8 @@ frames only when the guest-bound wire is quiet, and under jnext 1.4.x that wire
 drains in bursts of one emulated frame (~20 ms) whose timing follows host load.
 A sleep is measured against a clock the module does not see. Measured before
 the change: 8 of 28 attempts staged one afternoon, 0 of 9 under a review the
-same day. After: **every attempt staged** — see the counts below.
+same day. After: **23 W5-only runs plus 2 full runs, all staged first time** —
+see the counts below.
 
 **EVERY FRAME IS ACCOUNTED FOR, which is what makes "the next frame logged"
 mean "the frame for the write just made".** The fixture expects each

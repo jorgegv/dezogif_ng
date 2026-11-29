@@ -1383,8 +1383,12 @@ def _slot7(d):
     return body[36]
 
 
-def _seed_slot7(d):
+def _seed_slot7(d, seed=SLOT7_SEED):
     """Put a known byte at SLOT7_ADDR in the debuggee's bank; return the original.
+
+    `seed` is SLOT7_SEED unless the caller needs another: C23 seeds an RST 0,
+    because since issue #46 CMD_RESTORE_MEM writes only over a byte that is
+    still 0xC7, and a restore aimed at anything else is correctly a no-op.
 
     THIS IS WHAT STOPS THE TWO CHECKS BELOW PASSING VACUOUSLY.
 
@@ -1416,11 +1420,11 @@ def _seed_slot7(d):
     if len(original) != 1:
         raise Precondition("0x%04X answered %d bytes, not one"
                            % (SLOT7_ADDR, len(original)))
-    _write_mem(d, SLOT7_ADDR, bytes([SLOT7_SEED]))
+    _write_mem(d, SLOT7_ADDR, bytes([seed]))
     back = _read_mem(d, SLOT7_ADDR, 1)
-    if back != bytes([SLOT7_SEED]):
+    if back != bytes([seed]):
         raise Precondition("0x%04X reads %s after being seeded 0x%02X: nothing "
-                           "can write there" % (SLOT7_ADDR, back.hex(), SLOT7_SEED))
+                           "can write there" % (SLOT7_ADDR, back.hex(), seed))
     return original[0]
 
 
@@ -1507,7 +1511,10 @@ def chk_slot7_restore_uses_swap_window(d):
     """
     _probe_slot_returned(d)
     talk(d, dzrp.CMD_INIT, dzrp.init_payload())
-    original = _seed_slot7(d)
+    # AN RST 0, because a restore only lands over one (issue #46, and C26). The
+    # outcomes keep their meaning: the seed still there says the write did not
+    # reach the debuggee's bank.
+    original = _seed_slot7(d, BP_OPCODE)
 
     main_before = _peek_main_bank(d)
     _restore_bps(d, ((SLOT7_ADDR, SLOT7_VALUE),))
@@ -1519,7 +1526,7 @@ def chk_slot7_restore_uses_swap_window(d):
         return FAIL, ("the debugger's own bank was written: MAIN_BANK 0x%04X "
                       "went 0x%02X to 0x%02X"
                       % (SLOT7_ADDR, main_before, main_after))
-    if now == SLOT7_SEED:
+    if now == BP_OPCODE:
         return FAIL, ("0x%04X is untouched: the byte went to the debugger's "
                       "own bank" % SLOT7_ADDR)
     if now != SLOT7_VALUE:
@@ -1527,6 +1534,107 @@ def chk_slot7_restore_uses_swap_window(d):
                       % (SLOT7_ADDR, now))
     return PASS, ("a 64K-form CMD_RESTORE_MEM at 0x%04X reached the debuggee's "
                   "bank" % SLOT7_ADDR)
+
+
+# ==========================================================================
+# C26 — CMD_RESTORE_MEM restores only over an RST 0 (issue #46).
+#
+# DZRP: "Memory is only restored if the (to be restored) memory value is 0xC7
+# (=RST0). I.e. if the debugged program has (self-) modified code, it is left
+# untouched." The case is a loader or a decompressor writing over a patched
+# address while the program runs: the client's restore value is the byte the
+# breakpoint replaced, which is now stale, and writing it corrupts the program.
+#
+# TWO ADDRESSES IN ONE RESTORE, and the second is not decoration. A remote that
+# restores NOTHING passes the first trivially, so the control — a breakpoint
+# nobody overwrote — must come back in the same command. In bank 4, at 0x8000+,
+# clear of the C10 fixture, its marker area and its stack.
+# ==========================================================================
+OVERWRITE_ADDR = 0x9400     # the program overwrote this one
+OVERWRITE_CONTROL = 0x9401  # and left this one alone
+OVERWRITE_SEED = 0x3C       # what the breakpoints replaced
+OVERWRITE_BY_PRGM = 0x66    # what "the program" wrote over the RST 0
+
+
+def chk_restore_spares_overwritten(d):
+    """A restore must not put a stale byte back over the program's own."""
+    talk(d, dzrp.CMD_INIT, dzrp.init_payload())
+    _write_mem(d, OVERWRITE_ADDR, bytes([OVERWRITE_SEED, OVERWRITE_SEED]))
+    old = _set_bps(d, (OVERWRITE_ADDR, OVERWRITE_CONTROL))
+    patched = _read_mem(d, OVERWRITE_ADDR, 2)
+    if old != bytes([OVERWRITE_SEED] * 2) or patched != bytes([BP_OPCODE] * 2):
+        raise Precondition("the breakpoints did not land over the seed (replaced "
+                           "%s, now %s)" % (old.hex(), patched.hex()))
+    _write_mem(d, OVERWRITE_ADDR, bytes([OVERWRITE_BY_PRGM]))
+    _restore_bps(d, ((OVERWRITE_ADDR, old[0]), (OVERWRITE_CONTROL, old[1])))
+    now = _read_mem(d, OVERWRITE_ADDR, 2)
+
+    if now[1] != OVERWRITE_SEED:
+        return FAIL, ("the control at 0x%04X reads 0x%02X: an untouched RST 0 was "
+                      "not restored" % (OVERWRITE_CONTROL, now[1]))
+    if now[0] == OVERWRITE_SEED:
+        return FAIL, ("0x%04X got the stale 0x%02X back over the program's own "
+                      "byte" % (OVERWRITE_ADDR, OVERWRITE_SEED))
+    if now[0] != OVERWRITE_BY_PRGM:
+        return FAIL, ("0x%04X reads 0x%02X, neither the program's byte nor the "
+                      "stale one" % (OVERWRITE_ADDR, now[0]))
+    return PASS, ("the overwritten 0x%04X was left alone, the untouched one "
+                  "restored" % OVERWRITE_ADDR)
+
+
+# ==========================================================================
+# C27 — NTF_PAUSE names the DEBUGGEE's bank for a stop in slot 7 (issue #47).
+#
+# While the debugger runs, MMU slot 7 holds MAIN_BANK, so a remote that reads
+# the bank of the stop address live reports its OWN bank (0x5F = 94+1) for
+# every stop at 0xE000 and up. The expected value comes from CMD_GET_REGISTERS'
+# slot 7, which our stub reports from the same saved byte — _slot7 above — and
+# MAIN_BANK is refused as a precondition, as in C22, or the two would agree by
+# accident. The code is written at SLOT7_CODE through memory_loop's swap window
+# and put back afterwards; this runs against a live NextZXOS bank on hardware.
+# ==========================================================================
+SLOT7_CODE = 0xE100
+_SLOT7_FIXTURE = b"\x00" + b"\x00" + b"\x18\xFE"   # nop / nop (the trap) / jr $
+SLOT7_TRAP = SLOT7_CODE + 1
+
+
+def chk_slot7_stop_names_debuggee_bank(d):
+    """A stop at 0xE000+ must report the debuggee's bank, not the debugger's."""
+    talk(d, dzrp.CMD_INIT, dzrp.init_payload())
+    slot7 = _slot7(d)
+    if slot7 == MAIN_BANK:
+        raise Precondition("the debuggee's slot 7 holds bank %d, the debugger's "
+                           "own, so the two banks agree" % MAIN_BANK)
+    original = _read_mem(d, SLOT7_CODE, len(_SLOT7_FIXTURE))
+    _write_mem(d, SLOT7_CODE, _SLOT7_FIXTURE)
+    if _read_mem(d, SLOT7_CODE, len(_SLOT7_FIXTURE)) != _SLOT7_FIXTURE:
+        _write_mem(d, SLOT7_CODE, original)
+        raise Precondition("the fixture did not land at 0x%04X" % SLOT7_CODE)
+    _set_reg(d, REG_PC, SLOT7_CODE)
+    _set_reg(d, REG_SP, DBG_STACK)
+    talk(d, dzrp.CMD_CONTINUE, bytes([1]) + _w(SLOT7_TRAP) + bytes([0]) + _w(0) +
+         bytes([0]) + _w(0) + _w(0))
+    try:
+        ntf = d.wait_notification()
+    except dzrp.Timeout:
+        ntf = None
+    _write_mem(d, SLOT7_CODE, original)
+
+    if ntf is None or len(ntf) < 5 or ntf[0] != dzrp.NTF_PAUSE:
+        return FAIL, ("no usable NTF_PAUSE for the stop at 0x%04X; %s"
+                      % (SLOT7_TRAP, _liveness()))
+    addr, bankp1 = int.from_bytes(ntf[2:4], "little"), ntf[4]
+    if addr != SLOT7_TRAP:
+        raise Precondition("stopped at 0x%04X, not the trap at 0x%04X"
+                           % (addr, SLOT7_TRAP))
+    if bankp1 == MAIN_BANK + 1:
+        return FAIL, ("the stop at 0x%04X named bank+1 0x%02X: the debugger's "
+                      "own bank" % (addr, bankp1))
+    if bankp1 != slot7 + 1:
+        return FAIL, ("the stop at 0x%04X named bank+1 0x%02X, expected 0x%02X"
+                      % (addr, bankp1, slot7 + 1))
+    return PASS, ("the stop at 0x%04X named the debuggee's bank %d"
+                  % (addr, slot7))
 
 
 # ==========================================================================
@@ -2040,6 +2148,12 @@ CHECKS = [
     # evidence that the other pair works, rather than preceding it.
     #
     # They must stay ABOVE C18 and C15, which both reset the remote.
+    # C26 AND C27 restore what they touch, and C27's CMD_CONTINUE ends on its
+    # own temporary breakpoint, which the remote clears on the way back in.
+    ("C26 CMD_RESTORE_MEM spares a byte the program overwrote",
+     chk_restore_spares_overwritten, "RESTORE_MEM"),
+    ("C27 a stop in slot 7 names the debuggee's bank",
+     chk_slot7_stop_names_debuggee_bank, "CONTINUE"),
     ("C24 CMD_ADD_BREAKPOINT is answered and its id is honest",
      chk_add_breakpoint_refused, "ADD_BREAKPOINT"),
     ("C25 CMD_REMOVE_BREAKPOINT is acknowledged",

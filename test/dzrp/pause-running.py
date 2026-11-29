@@ -36,23 +36,26 @@ THE SEQUENCE, and why each step is the one it is:
     CMD_SET_REGISTER PC/SP   aim the debuggee at it. SP is the fixture's own,
                              clear of anything else this run touches.
     CMD_CONTINUE, NO         the load-bearing difference from C10. With no
-    TEMPORARY BREAKPOINT     breakpoint there is NOTHING that can stop this
-                             program except an asynchronous break: it spins in
-                             `jr $` for ever, and before M2 the only way back
-                             was a finger on the M1 button.
+    REACHABLE BREAKPOINT     reachable breakpoint there is NOTHING that can stop
+                             this program except an asynchronous break: it spins
+                             in `jr $` for ever, and before M2 the only way back
+                             was a finger on the M1 button. ONE temporary
+                             breakpoint IS planted, at TMPBP_ADDR, which the
+                             spin can never reach — that is W12's subject, below.
     (settle)                 the debuggee is left running for a whole second of
                              wall clock, so that "it was still running" is not
                              a claim about a millisecond.
     CMD_PAUSE                the click.
+    the Length=1 response    CMD_PAUSE's own answer, which the specification
+                             requires (issue #8) — and, since issue #48, BEFORE
+                             the notification. That order is W11's subject.
     NTF_PAUSE                it must arrive and carry MANUAL_BREAK.
     CMD_GET_REGISTERS        THE VERDICT: PC must be the fixture's spin and SP
                              its own stack. See below — the PC is NOT in the
                              notification, and reading it from there is what
                              made this check a standing red for a day.
-    the Length=1 response    CMD_PAUSE's own answer, which the specification
-                             requires and which issue #8 fixed. Read AFTER the
-                             notification, because the stub sends the
-                             notification first — see below.
+    CMD_READ_MEM TMPBP_ADDR  W12: the unreached temporary breakpoint must be
+                             gone, the byte it replaced back in place.
     one further command      the stub must still be serving afterwards.
 
 WHERE THE PC IS, AND WHERE IT IS NOT. `NTF_PAUSE`'s payload is
@@ -87,11 +90,29 @@ understands MANUAL_BREAK, which is what a button press reports. A poll break and
 a button press are the same event as far as a client is concerned: the program
 stopped and nobody's breakpoint did it.
 
-THE ORDER OF THE NOTIFICATION AND THE RESPONSE IS THE STUB'S, NOT A CHOICE HERE.
-mf_nmi_button_pressed sends the NTF_PAUSE and then falls into cmd_loop, which is
-where the pending CMD_PAUSE is read and answered. So the notification comes
-first and the response second, and a client that insisted on the reverse order
-would deadlock against a correct remote. This reads whichever arrives.
+W11: THE RESPONSE BEFORE THE NOTIFICATION (issue #48). DZRP 2.2's CMD_PAUSE:
+"The notification must be sent AFTER the CMD_PAUSE response." Until #48 the stub
+did the opposite — mf_nmi_button_pressed sent the NTF_PAUSE and cmd_loop then
+answered the pending CMD_PAUSE — and this check said so and read either order.
+It still READS either order, because a client that insisted on one would
+deadlock against a remote doing the other and report a hang instead of the
+fault; what it does now is OBSERVE which came first and report it as its own
+RESULT line. Dzrp.command collects a notification that arrives before the
+response it is waiting for, so "one was already collected when CMD_PAUSE's
+response arrived" is exactly "the notification came first".
+
+W12: A MANUAL BREAK TAKES THE STEP'S TEMPORARIES OUT (issue #45). A Step Over
+resumes with temporary breakpoints at the step's targets, and the RST 0 path
+removes them on its way back in. A pause arrives before either is reached, and
+until #45 nothing removed them: the debuggee was left holding 0xC7. So the
+CMD_CONTINUE here plants one, at an address the spin can never reach, over a
+seeded byte, and after the pause that byte must read back. It cannot bring the
+debuggee back, so W8's premise — nothing the debugger planted can stop it —
+holds unchanged. What it does NOT show is that the RST 0 was planted at all in
+this run: memory cannot be read while the debuggee runs without stopping it.
+C10 is what covers planting, through the same set_tmp_breakpoint path and bank,
+and the red against the pre-#45 ROM — 0xC7 read back — is itself the proof that
+it was planted there.
 
 WHY cmd_pause ITSELF IS UNCHANGED, WHICH IS EASY TO GET WRONG. The break is
 caused by the POLL, not by the handler: by the time cmd_loop reads command 7 the
@@ -146,6 +167,12 @@ NO_COPPER = os.environ.get("W10_NO_COPPER", "") not in ("", "0")
 # conformance.py's own fixture uses, and clear of the debugger's slots 6 and 7.
 DBG_CODE = 0x8000
 DBG_STACK = 0x9F00
+
+# W12's unreachable temporary breakpoint, and the byte seeded under it. Well past
+# the longest fixture's spin, so `jr $` can never get there. Not 0xC7.
+TMPBP_ADDR = 0x8100
+TMPBP_SEED = 0x3C
+BP_OPCODE = 0xC7
 
 REG_PC, REG_SP = 0, 1
 
@@ -221,6 +248,7 @@ FIXTURE = (
     b"\x18\xFE"                                 # jr $   <- the spin
 )
 SPIN = DBG_CODE + len(FIXTURE) - 2
+assert SPIN < TMPBP_ADDR, "W12's temporary breakpoint must be past the spin"
 
 
 def main():
@@ -236,12 +264,18 @@ def main():
               % (DBG_CODE, sum(1 for a, b in zip(back, FIXTURE) if a == b), len(FIXTURE)))
         return 1
 
+    d.command(CMD_WRITE_MEM, b"\x00" + _w(TMPBP_ADDR) + bytes([TMPBP_SEED]))
+    if d.command(CMD_READ_MEM, b"\x00" + _w(TMPBP_ADDR) + _w(1)) != bytes([TMPBP_SEED]):
+        print("PRECONDITION 0x%04X did not take the seed 0x%02X" % (TMPBP_ADDR, TMPBP_SEED))
+        return 1
+
     d.command(CMD_SET_REGISTER, bytes([REG_PC]) + _w(DBG_CODE))
     d.command(CMD_SET_REGISTER, bytes([REG_SP]) + _w(DBG_STACK))
 
-    # NO TEMPORARY BREAKPOINT. Both entries disabled, no alternate command, no
-    # step-over range — so nothing the debugger planted can bring this back.
-    payload = (bytes([0]) + _w(0) +
+    # NO REACHABLE BREAKPOINT. One temporary breakpoint, at TMPBP_ADDR, which
+    # the spin never reaches (W12); the second disabled; no alternate command,
+    # no step-over range — so nothing the debugger planted can bring this back.
+    payload = (bytes([1]) + _w(TMPBP_ADDR) +
                bytes([0]) + _w(0) +
                bytes([0]) +
                _w(0) + _w(0))
@@ -252,7 +286,7 @@ def main():
     print("FIXTURE %d bytes, copper=%s"
           % (len(FIXTURE), "no" if NO_COPPER else "yes"))
 
-    print("RUNNING free at 0x%04X, no breakpoint set; letting it run %.1fs"
+    print("RUNNING free at 0x%04X, its one breakpoint unreachable; letting it run %.1fs"
           % (DBG_CODE, RUN_SECONDS))
     sys.stdout.flush()
     time.sleep(RUN_SECONDS)
@@ -269,10 +303,10 @@ def main():
 
     # ONE CALL, AND IT IS ORDER-INDEPENDENT BY CONSTRUCTION. Dzrp.command reads
     # frames until it sees the response carrying this command's sequence number,
-    # collecting any notification it meets on the way — so it does not matter
-    # that the stub emits the NTF_PAUSE first and answers CMD_PAUSE afterwards
-    # from cmd_loop. A client that insisted on one order would deadlock against
-    # a correct remote in the other.
+    # collecting any notification it meets on the way — so W8 is judged whichever
+    # order the stub uses, and W11 judges the order separately from what was
+    # collected. A client that insisted on one order would deadlock against a
+    # remote doing the other and report a hang instead of the fault.
     problems = []
     try:
         body = d.command(CMD_PAUSE)
@@ -280,6 +314,7 @@ def main():
         print("RESULT pause BAD no response to CMD_PAUSE within %.0fs: the running "
               "debuggee was not stopped" % TIMEOUT)
         return 0
+    early = bool(d.notifications)
     if body:
         problems.append("CMD_PAUSE answered with a %d-byte payload, expected none" % len(body))
 
@@ -299,6 +334,12 @@ def main():
 
     reason = ntf[1]
     bp_addr = int.from_bytes(ntf[2:4], "little")
+
+    # W11. Reported before the rest so it is judged even if W8 then goes red.
+    if early:
+        print("RESULT order BAD the NTF_PAUSE arrived before the CMD_PAUSE response")
+    else:
+        print("RESULT order OK the CMD_PAUSE response arrived before the NTF_PAUSE")
 
     # DIAGNOSTIC, not a verdict: which branch of save_nmi_return_address was
     # ENTITLED to run. NR 0xC0 bit 3 is the stackless-NMI enable, so with it set
@@ -326,7 +367,7 @@ def main():
         problems.append("break reason %d, expected %d (MANUAL_BREAK)" % (reason, BREAK_MANUAL))
 
     # A manual break has no breakpoint, so mf_nmi_button_pressed passes zero
-    # (src/mf.asm:169). A remote that put something else there would be telling
+    # (`ld hl,0` before its send_ntf_pause, src/mf.asm). A remote that put something else there would be telling
     # the client a breakpoint stopped the program when none did.
     if bp_addr != 0:
         problems.append("the notification named breakpoint 0x%04X where a manual break has none"
@@ -353,6 +394,23 @@ def main():
             problems.append("SP 0x%04X, not the fixture's 0x%04X" % (sp, DBG_STACK))
     elif regs:
         problems.append("CMD_GET_REGISTERS returned %d bytes" % len(regs))
+
+    # W12. The unreached temporary breakpoint: gone, or still an RST 0?
+    try:
+        now = d.command(CMD_READ_MEM, b"\x00" + _w(TMPBP_ADDR) + _w(1))
+    except (Timeout, OSError) as exc:
+        print("RESULT tmpbp BAD 0x%04X could not be read after the break (%s)"
+              % (TMPBP_ADDR, type(exc).__name__))
+    else:
+        if now == bytes([TMPBP_SEED]):
+            print("RESULT tmpbp OK the unreached temporary breakpoint at 0x%04X was "
+                  "taken out" % TMPBP_ADDR)
+        elif now == bytes([BP_OPCODE]):
+            print("RESULT tmpbp BAD 0x%04X still holds the step's RST 0 after the "
+                  "break" % TMPBP_ADDR)
+        else:
+            print("RESULT tmpbp BAD 0x%04X reads %s, neither the seed nor an RST 0"
+                  % (TMPBP_ADDR, now.hex()))
 
     # Still serving? An exchange AFTER the break, which is what says the stub
     # came back into cmd_loop rather than merely having emitted a notification.

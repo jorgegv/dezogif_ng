@@ -89,6 +89,14 @@
 #          a manual break does not have (mf.asm passes `ld hl,0`), so those bytes
 #          are 0x0000 by design on every remote. Asserting they were the PC is
 #          what made this a standing red for a day; see pause-running.py.
+#     W11  THE SAME PAUSE ANSWERS CMD_PAUSE BEFORE IT SENDS NTF_PAUSE (issue
+#          #48). DZRP 2.2: "The notification must be sent AFTER the CMD_PAUSE
+#          response." Until #48 the stub sent them the other way round. Rides on
+#          W8's run; the client observes which arrived first.
+#     W12  THE SAME PAUSE TAKES THE STEP'S TEMPORARIES OUT (issue #45). The
+#          CMD_CONTINUE plants one temporary breakpoint where the spin can never
+#          reach it — so W8's premise holds — over a seeded byte, which must read
+#          back after the break instead of 0xC7. Rides on W8's run too.
 #   run 9
 #     W9   THE SAME PAUSE, WITH THE DEBUGGEE HOLDING THE OTHER UART'S SELECT
 #          (issue #42). The fixture's last act before it spins is a write to
@@ -1234,6 +1242,31 @@ else
         fail "W8 $(printf '%s' "$w8_out" | sed -n 's/^RESULT pause BAD //p' | head -1)"
     else
         pass "W8 CMD_PAUSE stops a freely running debuggee and the stub serves on"
+    fi
+
+    # W11 AND W12 RIDE ON W8'S PAUSE, as W7 rides on W6's press: one break, three
+    # subjects, each with its own RESULT line so a red names which. A missing
+    # line is a red, never a pass. They are not gated on W8: the client prints
+    # them before W8's own verdict, and a red W8 with a green W11 is still a
+    # statement about the order the stub used.
+    w11_lines=$(printf '%s' "$w8_out" | grep -c '^RESULT order ' || true)
+    w11_ok=$(printf '%s' "$w8_out" | grep -c '^RESULT order OK ' || true)
+    if [ "$w11_lines" -eq 0 ]; then
+        fail "W11 precondition: no notification was seen, so the order was never judged"
+    elif [ "$w11_ok" -eq 0 ]; then
+        fail "W11 $(printf '%s' "$w8_out" | sed -n 's/^RESULT order BAD //p' | head -1)"
+    else
+        pass "W11 a poll break answers CMD_PAUSE before it sends NTF_PAUSE"
+    fi
+
+    w12_lines=$(printf '%s' "$w8_out" | grep -c '^RESULT tmpbp ' || true)
+    w12_ok=$(printf '%s' "$w8_out" | grep -c '^RESULT tmpbp OK ' || true)
+    if [ "$w12_lines" -eq 0 ]; then
+        fail "W12 precondition: the client never reached the read, so nothing was judged"
+    elif [ "$w12_ok" -eq 0 ]; then
+        fail "W12 $(printf '%s' "$w8_out" | sed -n 's/^RESULT tmpbp BAD //p' | head -1)"
+    else
+        pass "W12 a manual break takes the step's unreached temporary breakpoint out"
     fi
 fi
 

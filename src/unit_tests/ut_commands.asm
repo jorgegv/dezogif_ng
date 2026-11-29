@@ -1345,8 +1345,9 @@ UT_14_cmd_restore_mem.UT_no_values:
 UT_14_cmd_restore_mem.UT_2_values:
     TEST_PREPARE_COMMAND
 
-    ; Test
-    ld a,0xFF
+    ; Test. An RST 0 at each address: since issue #46 a restore lands only
+    ; over one, as it would over a breakpoint nobody has overwritten.
+    ld a,BP_INSTRUCTION
     ld (0xC000),a
     ld (0xC0FF),a
     call cmd_restore_mem
@@ -1381,8 +1382,9 @@ UT_14_cmd_restore_mem.UT_restore_slots:
     nextreg REG_MMU+1,71
     nextreg REG_MMU+SWAP_SLOT,72
 
-    ; Test
-    ld a,0xFF
+    ; Test. An RST 0 at each address: since issue #46 a restore lands only
+    ; over one, as it would over a breakpoint nobody has overwritten.
+    ld a,BP_INSTRUCTION
     ld (0x0200),a
     ld (0x3FFF),a
     call cmd_restore_mem
@@ -1427,8 +1429,9 @@ UT_14_cmd_restore_mem.UT_long_addresses:
     nextreg REG_MMU+1,74
     nextreg REG_MMU+SWAP_SLOT,72
 
-    ; Test
-    ld a,0xFF
+    ; Test. An RST 0 at each address: since issue #46 a restore lands only
+    ; over one, as it would over a breakpoint nobody has overwritten.
+    ld a,BP_INSTRUCTION
     ld (0xCF00&0x1FFF),a
     ld ((0xC0FF&0x1FFF)+0x2000),a
     call cmd_restore_mem

@@ -5,6 +5,81 @@ decided, why, and what was rejected. Read this at the start of every session.
 
 ---
 
+## 2026-11-29 — W5 stages by construction: each write waits for the module to log the previous one framed
+
+**Built, test-only, issue #49, branch `test/w5-deterministic`.** W5's fixture
+no longer sleeps 8 ms between its three writes. The bench hands it the run's
+jnext log (`DZRP_SPLIT_LOG`), and it writes B's command only once A's header is
+logged as a 6-byte `+IPD` on A's cid, and A's last byte only once B's command is
+logged as a 15-byte one on B's. At neither moment does the module hold two
+clients' bytes, so `frame_ipd()` has exactly one thing to frame and the 6/15/1
+shape is produced rather than raced for.
+
+**WHY THE SLEEP COULD NOT BE FIXED BY CHOOSING A BETTER NUMBER.** `frame_ipd()`
+frames only when the guest-bound wire is quiet, and under jnext 1.4.x that wire
+drains in bursts of one emulated frame (~20 ms) whose timing follows host load.
+A sleep is measured against a clock the module does not see. Measured before
+the change: 8 of 28 attempts staged one afternoon, 0 of 9 under a review the
+same day. After: **every attempt staged** — see the counts below.
+
+**EVERY FRAME IS ACCOUNTED FOR, which is what makes "the next frame logged"
+mean "the frame for the write just made".** The fixture expects each
+connection's `CMD_INIT`, then A's two 7-byte register reads, then the header,
+then B's command, and an unexpected or missing one stops it with
+`STAGING: <reason>` before any verdict. The bench still asserts 6/15/1 from the
+same log on its own, so the pacing and the shape test are two separate
+readings, and the verdict and the two-sided guard are unchanged. A staging
+failure lands in the deficit arm (three connections, not four), which reports
+"nothing here was tested" — correct.
+
+**THE STUB'S PER-BYTE RX BUDGET STILL BOUNDS THE WAITS, AND THE ARGUMENT FOR IT
+BEING SAFE IS STRUCTURAL.** `ESP_RX_WAIT` (~100 ms) is EMULATED time, and the
+time the stub actually waits between B's frame and A's last byte is dominated by
+the emulator's own wire drain, also emulated. A host stall stretches both
+together. Measured: one run under load waited **136 ms wall clock** for B's
+frame (the emulator stalled draining the 6-byte `+IPD`) and passed. The fixture
+prints both waits every run, so this stays visible rather than argued.
+
+**Evidence, jnext 1.4.1 pinned (md5 a7ea7fb9…):**
+
+| | runs | staged first time |
+|---|---|---|
+| W5 alone, shipped ROM, host already at load ~12 on 12 cores | 15 | **15** |
+| W5 alone, shipped ROM, plus 12 extra busy loops (load 28) | 8 | **8** |
+| full `make test-dzrp-stub`, 27/27 and W1-W14, exit 0 | 2 | **2** |
+| W5 alone, issue #13's parent ROM (`86ea11d`, build `000B`) | 3 | **3**, and **FAIL 3 of 3** |
+
+The red-first ROM fails exactly as `doc/DZRP-TESTING.md`'s table says `main`
+did on 2026-08-05: A never answered, and B handed a reply carrying A's sequence
+number. `DZRP_SPLIT_WAIT=0.0001` is the control for the pacing itself: a wait
+that cannot be met prints `STAGING:` and goes red.
+
+**`W5_TRIES` IS GONE, AND `W5_ONLY=1` IS NEW.** The retry made the race
+harmless without removing it; with no race, a retry could only hide a
+regression in the pacing. `W5_ONLY=1` runs run 5 alone — ~13 s, not the full
+bench — and skips the `$LIST` lookups, because a pre-#13 ROM predates the labels
+W7, W13 and W14 need and the full bench dies at pre-flight on it. That is what
+made the red-first possible on the real old ROM rather than a stand-in.
+
+**Rejected.** Raising `DZRP_SPLIT_GAP` (tuning a race until it passes, and no
+gap is right against a load-dependent drain); loosening the shape test or the
+verdict (they are what W5 tests); keeping the retry "to be safe" (above); and
+**filing a jnext issue** — the user's call, because the drain timing depends on
+host load and jnext is behaving as designed. Also rejected: a protocol-level
+signal from the stub, which would need `src/` and a build for a bench concern.
+
+**A REPEAT OF A RECORDED MISTAKE, caught before it cost a result.** The first
+full-bench run was started and then `run-dzrp-stub.sh` was edited while it ran —
+`ERRORS.md`'s "a running shell script is read by byte offset". The run was
+stopped and restarted from a commit; nothing from it is counted above.
+
+**NOT COVERED.** Hardware is irrelevant here (W5 is emulator-only by design).
+Older jnext logs: the fixture reads both framing formats, but only 1.4.1 ran.
+And the fixture now needs the log, so it cannot be pointed at a remote whose
+module log it cannot read — which no caller does.
+
+---
+
 ## 2026-11-29 — The break path, made to follow the specification: four fixes, paid for by moving the stack out of the image
 
 **Built, issues #45, #46, #47 and #48, branch `fix/break-path-dzrp`.** All four were
@@ -970,6 +1045,12 @@ Retrying the **setup** is not tuning the race: `DZRP_SPLIT_GAP` is untouched,
 every attempt is judged by the same shape test, and a run where all three
 collapsed still fails, with the latency. Controls: `W5_TRIES=1` restores the old
 behaviour, and a gap that can never stage exercises all three attempts.
+
+*(**SUPERSEDED 2026-11-29, issue #49 — see the entry of that date.** The retry
+and the gap are both gone: the fixture paces its writes on the module's own
+framing lines, so there is no race left to retry. The decision this addendum
+records — keep W5, do not delete the protection — stands unchanged; only the
+mechanism that made it affordable moved.)*
 
 **NOT COVERED, and none of it is hidden.** **Whether the 2026-08-10 failures
 were this same collapse** — their logs are gone, so the shape is a strong

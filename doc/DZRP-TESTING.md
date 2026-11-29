@@ -115,6 +115,15 @@ test; above ~20 ms the stub's own RX budget expires while it waits (`ESP_RX_WAIT
 *emulated* time, and this emulator runs several times faster than real time). Drifting out of that
 window fails the precondition rather than passing vacuously.
 
+*(**SUPERSEDED 2026-11-29, issue #49: the writes are no longer 8 ms apart.** Under jnext 1.4.x the
+guest-bound wire drains in bursts of one emulated frame whose timing follows host load, so a wait
+longer than 8 ms left A's header and B's command buffered together and the split collapsed to 15/7 —
+8 of 28 attempts staged one afternoon, 0 of 9 under a later review. The fixture now reads the run's
+jnext log (`DZRP_SPLIT_LOG`) and makes each write only once the previous one has been logged as
+framed, so the shape is constructed rather than raced for and `DZRP_SPLIT_GAP` is gone. The upper
+edge above still exists, as the stub's per-byte RX budget, and the fixture prints both waits every
+run so it stays visible. See `test/dzrp/split-command.py`.)*
+
 **What W5 does not reach.** The hold buffer holds one frame, so a *third* client speaking inside
 the same window still loses its command — framed and dropped rather than spliced, which is
 `esp_hold_frame`'s existing documented loss. And nothing here is evidence about hardware: real TCP

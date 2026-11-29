@@ -936,7 +936,14 @@ strongest:
    1.4.1:** C1-C27 and W1-W14 green, but **W5 only in 8 of 12 runs**. W5 is a staging race, not a
    stub defect. jnext drains the guest-bound wire in ~20 ms bursts, wider than the fixture's 8 ms
    gap, so 20 of 28 attempts collapsed to 15/7 on every ROM tried, main's included. The bench now
-   names that collapse rather than calling it a missing precondition.)* which is also why
+   names that collapse rather than calling it a missing precondition.)* *(**AND SINCE 2026-11-29 W5
+   STAGES EVERY TIME, issue #49.** The fixture no longer sleeps 8 ms between its writes: it is
+   handed the run's jnext log and waits for each write to be logged as framed before making the
+   next, so the 6/15/1 shape is built rather than raced for. Measured on jnext 1.4.1: **23 of 23**
+   W5-only runs staged first time, 8 of them under twelve extra busy loops on a 12-core host already
+   at load 12, plus two full `make test-dzrp-stub` runs, 27/27 with W1-W14 and exit 0 — against 8 of
+   28 attempts before. Still red-first: issue #13's parent ROM (`86ea11d`) stages and fails W5 3 of
+   3. `W5_TRIES` is gone with the race.)* which is also why
    `test/hardware-check.py`'s `KNOWN_RED` table is empty: a red on a real Next is now a hardware
    finding by construction, with no known-red to hide behind.
    See `doc/DZRP-TESTING.md`. Like `test-esp`, not part of `make test`: it binds a host TCP port.
@@ -1627,6 +1634,18 @@ Two things the shortening may **never** touch, because they are interface rather
   measures and prints the latency since the stub last went quiet. First capture: **10 ms**. That is
   a bench timing outcome and still FAILS, because nothing was tested; **do not raise
   `DZRP_SPLIT_GAP` to make it green**, which is tuning a race until it passes.
+  *(**THE RACE IS GONE SINCE 2026-11-29, issue #49, and with it `DZRP_SPLIT_GAP`.** The rule above
+  was right and held: the gap was never raised. What replaced it is pacing on evidence — the fixture
+  is given the run's jnext log (`DZRP_SPLIT_LOG`) and waits until A's header is logged as a 6-byte
+  `+IPD` on A's cid before B writes, and B's command as a 15-byte one before A sends its last byte,
+  so the module never has two clients' bytes buffered at one quiet moment and the 6/15/1 shape is
+  produced by construction. Every frame since the fixture's first connect is accounted for, so an
+  unexpected one stops it with `STAGING: <reason>` before any verdict, and the shape is still
+  asserted independently by the bench from the same log. The waits are bounded
+  (`DZRP_SPLIT_WAIT`, 5 s) and printed every run, because they are what the stub's per-byte RX budget
+  is spent against; that budget is in EMULATED time and the waits are dominated by the emulator's own
+  wire drain, so a host stall stretches both together — measured, a 136 ms wall-clock wait under
+  load still passed. The collapse detector below stays, as a backstop that should now never fire.)*
   **What IS legitimate is retrying the STAGING, and W5 does — the whole emulator run, up to
   `W5_TRIES` (3)**, re-attempting the setup while leaving the assertion untouched. **The unit of
   retry is the RUN and not the fixture, from ONE observation rather than a controlled comparison**:
@@ -1635,6 +1654,12 @@ Two things the shortening may **never** touch, because they are interface rather
   within a run and varies between them — n=1, and **nothing rests on it being right**, since a
   transient collapse would make retrying the run merely slower than necessary rather than wrong.
   `W5_TRIES=1` is the control that restores the single-attempt behaviour.
+  *(**SUPERSEDED 2026-11-29, issue #49: `W5_TRIES` IS GONE.** It made the race harmless without
+  making it go away, and with the staging no longer a race a retry could only hide a regression in
+  the pacing. W5 is one emulator run again. Its re-runnable controls are now `W5_ONLY=1` (run 5 and
+  nothing else — what made 20 determinism runs and a red-first against a pre-label ROM affordable),
+  `DZRP_SPLIT_WAIT=0.0001` (a wait that cannot be met: `STAGING:` in the block and the deficit arm's
+  red), and `W5_CLIENT_PORT` as before.)*
 
 **M2 IS BUILT (2026-08-10) AND IT DID NOT INVERT T4.** The paragraphs below were written before
 any M2 code existed and predicted that teaching `nmi66h` to accept a software cause would make T4
